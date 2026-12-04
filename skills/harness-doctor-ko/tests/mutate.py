@@ -41,6 +41,8 @@ MUTANTS = {
     "continue 모양 끔": ('            return "continue"\n', '            return "swallow"\n'),
     "pass 만 있는 handler 도 continue 로": (' and not all(isinstance(st, ast.Pass) for st in h.body)', ""),
     "0 아닌 상수 return 을 삼킴으로": ('if top and isinstance(n, ast.Return) and isinstance(n.value, ast.Constant)', "if False"),
+    "reported 모양 끔": ('            return "reported"\n', '            return "swallow"\n'),
+    "hook_system_message 안 셈": ('sysmsg[a.get("hookEvent") or a.get("hookName") or "?"] += 1', "pass"),
 }
 bad = 0
 for label, (a, b) in MUTANTS.items():

@@ -226,6 +226,7 @@ def _exit_value(call: ast.Call):
 
 
 D2_SHAPES = {
+    "reported": "a top-level handler reports through systemMessage — recorded as hook_system_message in the transcript (without the command), shown in stream-json, not in plain claude -p output · judge",
     "mixed": "a top-level handler returns a computed exit code — some branches may exit 0 and swallow, others not. Check each branch · judge",
     "continue": "a top-level handler falls through and main() keeps working — a handled failure rather than a death, if the handler records what failed · judge",
 }
@@ -247,6 +248,8 @@ def _handler_outcome(h: ast.ExceptHandler, top: bool, continues: bool = False) -
     if top:
         if any(isinstance(n, ast.Return) and n.value is not None and not isinstance(n.value, ast.Constant) for n in nodes):
             return "mixed"
+        if any(isinstance(n, ast.Constant) and n.value == "systemMessage" for n in nodes):
+            return "reported"
         ends = any(isinstance(n, ast.Return) or (isinstance(n, ast.Call) and _exit_value(n) is not None) for n in nodes)
         if continues and not ends and not all(isinstance(st, ast.Pass) for st in h.body):
             return "continue"
@@ -334,6 +337,7 @@ def analyze_python(path: Path):
 def scan_transcripts(claude_home: Path):
     died = Counter()
     died_ex = {}
+    sysmsg = Counter()
     inj = defaultdict(lambda: [0, 0])
     # subagent transcripts (<session>/subagents/) record their own hook deaths
     files = list((claude_home / "projects").rglob("*.jsonl"))
@@ -359,13 +363,15 @@ def scan_transcripts(claude_home: Path):
                     k = (a.get("command") or a.get("hookName") or "?")
                     died[k] += 1
                     died_ex[k] = (a.get("hookName"), a.get("exitCode"), (a.get("stderr") or "")[:120])
+                elif a.get("type") == "hook_system_message":   # a hook's systemMessage: names the event, not the command
+                    sysmsg[a.get("hookEvent") or a.get("hookName") or "?"] += 1
                 elif a.get("type") == "hook_success":
                     content = a.get("content") or a.get("stdout") or ""
                     if isinstance(content, str) and content.strip():
                         k = (a.get("command") or a.get("hookName") or "?")
                         inj[k][0] += 1
                         inj[k][1] += len(content)
-    return len(files), died, died_ex, inj
+    return len(files), died, died_ex, inj, sysmsg
 
 
 # ── D5: does other code copy a hook's wording ───────────────────────────────
@@ -517,9 +523,10 @@ def main():
         if len(scopes) > 1:
             print(f"  (shared hook) {sp.name}: {len(scopes)} places — {', '.join(scopes)}")
 
-    nfiles, died, died_ex, inj = scan_transcripts(home)
+    nfiles, died, died_ex, inj, sysmsg = scan_transcripts(home)
     print(f"\n## {nfiles} transcripts")
     print(f"- hook_non_blocking_error: {sum(died.values())}")
+    print(f"- hook_system_message: {sum(sysmsg.values())} ({', '.join(f'{k} {v}' for k, v in sorted(sysmsg.items()))})")
     for k, n in died.most_common():
         hn, ec, err = died_ex[k]
         find("D3", "MED", f"{hn} {str(k)[:50]}", f"died {n} times (exit={ec}) {err}")

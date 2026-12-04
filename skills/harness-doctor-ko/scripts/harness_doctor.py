@@ -226,6 +226,7 @@ def _exit_value(call: ast.Call):
 
 
 D2_SHAPES = {
+    "reported": "최상위 handler 가 systemMessage 로 알린다 — transcript 에 hook_system_message 로 남고(명령 이름 없이) stream-json 에는 나오지만 일반 claude -p 출력에는 안 나온다 · 판단",
     "mixed": "최상위 handler 가 계산된 종료 코드를 돌려준다 — 어떤 가지는 exit 0 으로 삼키고 어떤 가지는 아니다. 가지마다 확인 · 판단",
     "continue": "최상위 handler 가 빠져나와 main() 이 계속 일한다 — handler 가 무엇이 실패했는지 남긴다면 죽음이 아니라 처리된 실패다 · 판단",
 }
@@ -247,6 +248,8 @@ def _handler_outcome(h: ast.ExceptHandler, top: bool, continues: bool = False) -
     if top:
         if any(isinstance(n, ast.Return) and n.value is not None and not isinstance(n.value, ast.Constant) for n in nodes):
             return "mixed"
+        if any(isinstance(n, ast.Constant) and n.value == "systemMessage" for n in nodes):
+            return "reported"
         ends = any(isinstance(n, ast.Return) or (isinstance(n, ast.Call) and _exit_value(n) is not None) for n in nodes)
         if continues and not ends and not all(isinstance(st, ast.Pass) for st in h.body):
             return "continue"
@@ -334,6 +337,7 @@ def analyze_python(path: Path):
 def scan_transcripts(claude_home: Path):
     died = Counter()
     died_ex = {}
+    sysmsg = Counter()
     inj = defaultdict(lambda: [0, 0])
     # subagent transcript(<세션>/subagents/)는 자기 hook 의 죽음을 따로 기록한다
     files = list((claude_home / "projects").rglob("*.jsonl"))
@@ -359,13 +363,15 @@ def scan_transcripts(claude_home: Path):
                     k = (a.get("command") or a.get("hookName") or "?")
                     died[k] += 1
                     died_ex[k] = (a.get("hookName"), a.get("exitCode"), (a.get("stderr") or "")[:120])
+                elif a.get("type") == "hook_system_message":   # hook 의 systemMessage: 이벤트는 남지만 명령은 안 남는다
+                    sysmsg[a.get("hookEvent") or a.get("hookName") or "?"] += 1
                 elif a.get("type") == "hook_success":
                     content = a.get("content") or a.get("stdout") or ""
                     if isinstance(content, str) and content.strip():
                         k = (a.get("command") or a.get("hookName") or "?")
                         inj[k][0] += 1
                         inj[k][1] += len(content)
-    return len(files), died, died_ex, inj
+    return len(files), died, died_ex, inj, sysmsg
 
 
 # ── D5: 다른 코드가 hook 문구를 복제하나 ─────────────────────────────────────
@@ -517,9 +523,10 @@ def main():
         if len(scopes) > 1:
             print(f"  (공유 hook) {sp.name}: {len(scopes)}곳 — {', '.join(scopes)}")
 
-    nfiles, died, died_ex, inj = scan_transcripts(home)
+    nfiles, died, died_ex, inj, sysmsg = scan_transcripts(home)
     print(f"\n## transcript {nfiles}개")
     print(f"- hook_non_blocking_error {sum(died.values())}건")
+    print(f"- hook_system_message {sum(sysmsg.values())}건 ({', '.join(f'{k} {v}' for k, v in sorted(sysmsg.items()))})")
     for k, n in died.most_common():
         hn, ec, err = died_ex[k]
         find("D3", "MED", f"{hn} {str(k)[:50]}", f"{n}회 죽음 (exit={ec}) {err}")
