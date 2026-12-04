@@ -24,7 +24,7 @@ MUTANTS = {
     "경로를 풀 때 settings env 를 안 씀": (' | {k: str(v) for k, v in env.items()}', ""),
     "전역 hook 이 진단기 자신의 CLAUDE_PROJECT_DIR 를 물려받음": ('if k != "CLAUDE_PROJECT_DIR"', "if True"),
     "풀 수 없는 경로를 '없음'(D1)으로 보고": ("if unresolved and not inline:", "if False:"),
-    "기록 안 되는 이벤트를 '측정 안 함' 으로 취급": ('DEATH_UNRECORDED = {"SessionEnd", "InstructionsLoaded"}', "DEATH_UNRECORDED = set()"),
+    "기록 안 되는 이벤트를 '측정 안 함' 으로 취급": ('DEATH_UNRECORDED = {"SessionEnd", "InstructionsLoaded", "MessageDisplay", "CwdChanged"}', "DEATH_UNRECORDED = set()"),
     "재지 않은 이벤트를 기록된다고 가정": ("elif ev not in DEATH_RECORDED:", "elif False:"),
     "managed settings 안 읽음": ('files = [("managed", managed / "managed-settings.json")]', "files = []"),
     "managed env 무시": (' | scope_env[h["scope"]] | scope_env["managed"]', ' | scope_env[h["scope"]]'),
@@ -35,6 +35,8 @@ MUTANTS = {
     "CLAUDE_PLUGIN_ROOT 안 줌": ('"CLAUDE_PLUGIN_ROOT": str(root)', '"X_ROOT": str(root)'),
     "frontmatter 검사 끔": ('if m and re.search(r"^hooks:", m.group(1), re.M):', "if False:"),
     "'hooks:' 를 파일 전체에서 찾음": ('re.search(r"^hooks:", m.group(1), re.M)', 're.search(r"^hooks:", txt, re.M)'),
+    "compact 출력 속 죽음 안 읽음": ('if isinstance(c, str) and "<local-command-stdout>" in c:', "if False:"),
+    "subagent transcript 안 읽음": ('.rglob("*.jsonl")', '.glob("*/*.jsonl")'),
 }
 bad = 0
 for label, (a, b) in MUTANTS.items():

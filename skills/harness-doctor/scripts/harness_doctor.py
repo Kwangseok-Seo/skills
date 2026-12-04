@@ -36,10 +36,13 @@ from pathlib import Path
 KNOWN_ENV = {"CLAUDE_PROJECT_DIR", "CLAUDE_ENV_FILE", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "CLAUDE_CODE_REMOTE",
              "CLAUDE_EFFORT", "CLAUDE_CODE_BRIDGE_SESSION_ID"}
 KNOWN_ENV_PREFIX = ("CLAUDE_PLUGIN_OPTION_",)
-# Whether a hook's death on an event reaches the transcript — measured with claude -p (Claude Code 2.1.336, Windows and macOS).
-# Not asked at run time: the only way to know is to make a hook die. Events in neither set have not been measured.
-DEATH_RECORDED = {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"}
-DEATH_UNRECORDED = {"SessionEnd", "InstructionsLoaded"}
+# Whether a hook's death on an event reaches the transcript — measured with claude -p (Claude Code 2.1.336, Windows; InstructionsLoaded
+# also macOS). PreCompact · PostCompact deaths appear as a 'failed:' line in /compact's output, not as an attachment.
+# Not asked at run time: the only way to know is to make a hook die. Events in neither set have not been measured
+# (most cannot be triggered in claude -p).
+DEATH_RECORDED = {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PostToolBatch",
+                  "Stop", "SubagentStart", "SubagentStop", "PreCompact", "PostCompact"}
+DEATH_UNRECORDED = {"SessionEnd", "InstructionsLoaded", "MessageDisplay", "CwdChanged"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "Sessions", "out", "data", "target", "dist", "build"}
 findings: list[tuple[str, str, str, str]] = []  # (id, severity, target, evidence)
 
@@ -312,16 +315,24 @@ def scan_transcripts(claude_home: Path):
     died = Counter()
     died_ex = {}
     inj = defaultdict(lambda: [0, 0])
-    files = list((claude_home / "projects").glob("*/*.jsonl"))
+    # subagent transcripts (<session>/subagents/) record their own hook deaths
+    files = list((claude_home / "projects").rglob("*.jsonl"))
     for f in files:
         with f.open(encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                if '"hook_' not in line:
+                if '"hook_' not in line and "] failed: " not in line:
                     continue
                 try:
-                    a = json.loads(line).get("attachment")
+                    o = json.loads(line)
+                    a = o.get("attachment")
                 except Exception:
                     continue
+                c = (o.get("message") or {}).get("content") if isinstance(o.get("message"), dict) else None
+                if isinstance(c, str) and "<local-command-stdout>" in c:
+                # /compact reports its hooks inside the command output: '<Event> [<command>] failed: <stderr>'
+                    for m in re.finditer(r"^(?:<local-command-stdout>)?([A-Za-z]+) \[(.*)\] failed: (.*?)(?:</local-command-stdout>)?$", c, re.M):
+                        died[m.group(2)] += 1
+                        died_ex[m.group(2)] = (m.group(1), "?", m.group(3)[:120])
                 if not isinstance(a, dict):
                     continue
                 if a.get("type") == "hook_non_blocking_error":
