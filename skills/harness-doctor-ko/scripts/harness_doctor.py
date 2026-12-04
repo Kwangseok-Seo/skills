@@ -47,39 +47,117 @@ def find(check, sev, target, evidence):
 
 
 # ── 수집 ─────────────────────────────────────────────────────────────────────
-def load_hooks(claude_home: Path, projects_root: Path | None):
-    files = [("global", claude_home / "settings.json"), ("global", claude_home / "settings.local.json")]
+def managed_dir() -> Path:
+    # 파일 방식 managed settings 의 문서상 시스템 폴더 (registry · plist · 서버 managed 정책은 읽지 않는다)
+    return Path({"win32": "C:/Program Files/ClaudeCode", "darwin": "/Library/Application Support/ClaudeCode"}.get(sys.platform, "/etc/claude-code"))
+
+
+def read_json(f: Path):
+    try:
+        return json.loads(f.read_text(encoding="utf-8"))
+    except Exception as e:
+        find("D0", "HIGH", str(f), f"settings 파싱 실패: {e}")
+        return None
+
+
+def add_hooks(hooks, scope, event_map, extra):
+    for event, groups in (event_map or {}).items():
+        for g in groups or []:
+            for h in g.get("hooks") or []:
+                if h.get("type", "command") == "command":
+                    hooks.append({"scope": scope, "event": event, "matcher": g.get("matcher", ""),
+                                  "command": h.get("command", ""), "timeout": h.get("timeout"), **extra})
+
+
+def plugin_hook_maps(root: Path, manifest: dict):
+    """plugin 이 선언한 hook 이벤트 맵: hooks/hooks.json, 그리고 plugin.json 의 "hooks" (./경로, 인라인 맵, 또는 둘을 섞은 목록)."""
+    default = root / "hooks" / "hooks.json"
+    maps = [(read_json(default) or {}).get("hooks")] if default.is_file() else []
+    decl = manifest.get("hooks")
+    for item in decl if isinstance(decl, list) else [decl]:
+        if isinstance(item, dict):
+            maps.append(item)
+        elif isinstance(item, str) and (root / item).resolve() != default.resolve():
+            maps.append((read_json(root / item) or {}).get("hooks"))
+    return [m for m in maps if isinstance(m, dict)]
+
+
+def load_hooks(claude_home: Path, projects_root: Path | None, managed: Path):
+    files = [("managed", managed / "managed-settings.json")]
+    files += [("managed", f) for f in sorted((managed / "managed-settings.d").glob("*.json")) if not f.name.startswith(".")]
+    files += [("global", claude_home / "settings.json"), ("global", claude_home / "settings.local.json")]
     if projects_root:
         for p in sorted(projects_root.iterdir()):
             for n in ("settings.json", "settings.local.json"):
                 files.append((p.name, p / ".claude" / n))
     roots = {p.name: p for p in projects_root.iterdir()} if projects_root else {}
-    hooks, scope_env = [], defaultdict(dict)
+    hooks, scope_env, settings = [], defaultdict(dict), {}
     for scope, f in files:
         if not f.is_file():
             continue
-        try:
-            d = json.loads(f.read_text(encoding="utf-8"))
-        except Exception as e:
-            find("D0", "HIGH", str(f), f"settings 파싱 실패: {e}")
+        d = read_json(f)
+        if not isinstance(d, dict):
             continue
+        settings[f] = d
         # settings 의 "env" 블록은 그 범위의 hook 프로세스에 닿는다 — 전역 settings 면 모든 hook 에
         if isinstance(d.get("env"), dict):
             scope_env[scope].update(d["env"])
-        for event, groups in (d.get("hooks") or {}).items():
-            for g in groups or []:
-                for h in g.get("hooks") or []:
-                    if h.get("type", "command") == "command":
-                        hooks.append({"scope": scope, "event": event, "matcher": g.get("matcher", ""),
-                                      "command": h.get("command", ""), "timeout": h.get("timeout")})
+        add_hooks(hooks, scope, d.get("hooks"), {})
+    plugins = Path(os.environ.get("CLAUDE_CODE_PLUGIN_CACHE_DIR") or claude_home / "plugins")
+    # enabledPlugins: 사용자 settings, 그다음 managed (우선). 언급되지 않은 plugin 은 manifest 의 defaultEnabled(기본 true)를 따른다
+    enabled = {}
+    for f in [claude_home / "settings.json"] + [f for s, f in files if s == "managed"]:
+        enabled.update((settings.get(f) or {}).get("enabledPlugins") or {})
+    reg = plugins / "installed_plugins.json"
+    installed = ((read_json(reg) or {}).get("plugins") or {}) if reg.is_file() else {}
+    off, skill_dirs = [], []
+    for pid, entries in sorted(installed.items()):
+        for e in entries if isinstance(entries, list) else []:
+            root = Path(e.get("installPath") or "")
+            if not e.get("installPath") or not root.is_dir():
+                continue
+            mf = root / ".claude-plugin" / "plugin.json"
+            manifest = (read_json(mf) or {}) if mf.is_file() else {}
+            maps = plugin_hook_maps(root, manifest)
+            on = enabled.get(pid, manifest.get("defaultEnabled", True))
+            if not on:
+                if maps:
+                    off.append(pid)
+                continue
+            scope = f"plugin:{pid.split('@')[0]}"
+            pvars = {"CLAUDE_PLUGIN_ROOT": str(root), "CLAUDE_PLUGIN_DATA": str(plugins / "data" / pid.replace("@", "-"))}  # 실제 배치: data/<이름>-<marketplace>
+
+            for m in maps:
+                add_hooks(hooks, scope, m, {"plugin_vars": pvars})
+            skill_dirs.append((scope, root / "skills"))
     for h in hooks:
-        env = scope_env["global"] | scope_env[h["scope"]]
+        # managed env 는 모든 hook 에 닿고 나머지보다 우선한다
+        env = scope_env["global"] | scope_env[h["scope"]] | scope_env["managed"]
         h["env"] = set(env)
         # 셸이 명령을 풀 때 보는 것: 프로세스 환경, settings env, 프로젝트 폴더
-        h["vars"] = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"} | {k: str(v) for k, v in env.items()}
+        h["vars"] = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"} | {k: str(v) for k, v in env.items()} | h.pop("plugin_vars", {})
         if h["scope"] in roots:
             h["vars"]["CLAUDE_PROJECT_DIR"] = str(roots[h["scope"]])
-    return hooks
+    return hooks, off, skill_dirs
+
+
+def frontmatter_hooks(claude_home: Path, projects_root: Path | None, plugin_skill_dirs):
+    """frontmatter 에 hook 을 선언한 스킬·agent (사용자, 프로젝트, 켜진 plugin 의 스킬 — plugin agent 는 hook 을 무시한다)."""
+    cands = [("global", f) for f in sorted(claude_home.glob("skills/*/SKILL.md")) + sorted(claude_home.glob("agents/**/*.md"))]
+    for p in sorted(projects_root.iterdir()) if projects_root else []:
+        cands += [(p.name, f) for f in sorted(p.glob(".claude/skills/*/SKILL.md")) + sorted(p.glob(".claude/agents/**/*.md"))]
+    for scope, d in plugin_skill_dirs:
+        cands += [(scope, f) for f in sorted(d.glob("*/SKILL.md"))]
+    out = []
+    for scope, f in cands:
+        try:
+            txt = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        m = re.match(r"---\r?\n(.*?)\r?\n---", txt, re.S)
+        if m and re.search(r"^hooks:", m.group(1), re.M):
+            out.append((scope, f))
+    return out
 
 
 SCRIPT_EXT = (".py", ".ps1", ".sh", ".js", ".mjs", ".cjs", ".ts", ".rb")
@@ -319,14 +397,20 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--claude-home", default=str(Path.home() / ".claude"))
     ap.add_argument("--projects-root", default=None)
+    ap.add_argument("--managed-dir", default=str(managed_dir()))
     a = ap.parse_args()
     home = Path(a.claude_home)
     proot = Path(a.projects_root) if a.projects_root else None
 
-    hooks = load_hooks(home, proot)
+    hooks, plugins_off, plugin_skills = load_hooks(home, proot, Path(a.managed_dir))
     print(f"# harness doctor\nclaude-home={home}  projects-root={proot}\n\n## hook {len(hooks)}개")
+    print("- 읽음: managed-settings.json + managed-settings.d, 전역·프로젝트 settings, 켜진 plugin 의 hook · 안 읽음: registry / plist / 서버 managed 정책, --settings, --plugin-dir, 프로젝트별 enabledPlugins")
+    if plugins_off:
+        print(f"- hook 이 있지만 꺼진 plugin (분석 안 함): {', '.join(plugins_off)}")
+    for scope, f in frontmatter_hooks(home, proot, plugin_skills):
+        find("D0", "INFO", f"[{scope}] {f.parent.name if f.name == 'SKILL.md' else f.stem}", f"{f} 가 frontmatter 에 hook 을 선언한다 — 스킬은 처음 쓴 뒤 세션 끝까지, agent 는 도는 동안 산다. 분석하지 않았다 · 판단")
     literals, tags = {}, {}
-    seen_scripts, py_env = {}, {}
+    seen_scripts, script_env = {}, {}
     for h in hooks:
         exe, script, inline = parse_command(h["command"], h["vars"])
         label = f"[{h['scope']}] {h['event']}({h['matcher'] or '*'}) {Path(script).name if script else h['command'][:50]}"
@@ -349,18 +433,17 @@ def main():
             find("D0", "INFO", label, "스크립트 경로를 명령에서 찾지 못해 분석하지 않았다 (외부 바이너리면 정상) · 판단")
             continue
         sp = Path(script)
-        if sp.suffix != ".py":
-            txt = sp.read_text(encoding="utf-8", errors="replace")
-            for v in sorted(set(re.findall(r"(?:\$env:|\$\{?)(CLAUDE_[A-Z_]+)", txt)) - KNOWN_ENV - h["env"]):
-                find("D6", "MED", label, f"${v} 를 읽는다 — 문서에 없는 변수 · 판단")
-            find("D2", "INFO", label, f"{sp.suffix} 는 정적 분석 안 함 — 실패 시 종료 코드를 사람이 확인 · 판단")
-            continue
         if sp in seen_scripts:
             seen_scripts[sp].append(h["scope"])
-            if sp in py_env:
-                py_env[sp][1] &= h["env"]
+            if sp in script_env:
+                script_env[sp][1] &= h["env"]
             continue
         seen_scripts[sp] = [h["scope"]]
+        if sp.suffix != ".py":
+            txt = sp.read_text(encoding="utf-8", errors="replace")
+            script_env[sp] = [set(re.findall(r"(?:\$env:|\$\{?)(CLAUDE_[A-Z_]+)", txt)), set(h["env"])]
+            find("D2", "INFO", label, f"{sp.suffix} 는 정적 분석 안 함 — 실패 시 종료 코드를 사람이 확인 · 판단")
+            continue
         try:
             r = analyze_python(sp)
         except SyntaxError as e:
@@ -375,15 +458,15 @@ def main():
             find("D4", "MED", sp.name, "deny JSON 과 exit 2 를 함께 쓴다 — 다른 hook 과 계약이 갈린다")
         if can_block and (r["json_deny"] or r["exit2"]) and not r["tag"]:
             find("D4", "MED", sp.name, "차단 이유에 고유 태그(TAG 상수)가 없다 — 계기판이 문구로 세게 된다")
-        py_env[sp] = [r["env"], set(h["env"])]
+        script_env[sp] = [r["env"], set(h["env"])]
         if r["json_deny"] or r["exit2"]:
             literals[str(sp)] = r["literals"]
             if r["tag"]:
                 tags[str(sp)] = r["tag"]
     # 여러 곳에 등록된 스크립트는 그 모든 곳이 정의한 변수만 면제한다
-    for sp, (reads, allowed) in py_env.items():
+    for sp, (reads, allowed) in script_env.items():
         for v in sorted(reads - KNOWN_ENV - allowed):
-            find("D6", "MED", sp.name, f"os.environ[{v!r}] — 문서에 없는 변수 · 판단")
+            find("D6", "MED", sp.name, f"os.environ[{v!r}] — 문서에 없는 변수 · 판단" if sp.suffix == ".py" else f"${v} 를 읽는다 — 문서에 없는 변수 · 판단")
     # 기록된다고 잰 이벤트가 아니면 전부 메모를 단다 — '기록된 사망 0건' 이 그 이벤트까지 덮는 것으로 읽히지 않게
     for ev, n in sorted(Counter(h["event"] for h in hooks).items()):
         if ev in DEATH_UNRECORDED:

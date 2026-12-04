@@ -35,18 +35,21 @@ files = {
     "tilde_swallow.py": 'import sys, json\n\ndef main():\n    json.load(sys.stdin)\n    return 0\n\nif __name__ == "__main__":\n    try:\n        sys.exit(main())\n    except Exception:\n        sys.exit(0)\n',
     "shared_env.py": 'import os, sys\nos.environ.get("CLAUDE_PROJ_ONLY")\nsys.exit(0)\n',
 }
-for n in ("home_swallow.py", "envdir_swallow.py"):
+for n in ("home_swallow.py", "envdir_swallow.py", "managed_swallow.py", "dropin_swallow.py"):
     files[n] = files["old_swallow.py"]
 for n, s in files.items():
     (hooks / n).write_text(s, encoding="utf-8")
+(hooks / "twice.sh").write_text('echo "$CLAUDE_SH_ONLY"\n', encoding="utf-8")
 (proot / "proj" / "hooks_p" / "projdir_swallow.py").write_text(files["old_swallow.py"], encoding="utf-8")
 
-settings = {"env": {"CLAUDE_CONTEXT_WINDOW": "1000000", "HOOKS_DIR": H}, "hooks": {
+settings = {"env": {"CLAUDE_CONTEXT_WINDOW": "1000000", "HOOKS_DIR": H}, "enabledPlugins": {"off@mk": False}, "hooks": {
     "SessionStart": [{"matcher": "", "hooks": [
         {"type": "command", "command": f"{PY} {H}/old_swallow.py"},
         {"type": "command", "command": f'{PY} "{H}/clean.py"'},          # quoted path
         {"type": "command", "command": f"C:/nope/python.exe {H}/clean.py"},  # missing interpreter
         {"type": "command", "command": f"{PY} {H}/stdout_swallow.py"},
+        {"type": "command", "command": f"bash {H}/twice.sh"},
+        {"type": "command", "command": f"bash {H}/twice.sh one"},
         {"type": "command", "command": f"{PY} $HOME/claude/hooks/home_swallow.py"},
         {"type": "command", "command": f'{PY} "${{HOOKS_DIR}}/envdir_swallow.py"'},
         {"type": "command", "command": f'{PY} "$CLAUDE_PROJECT_DIR"/hooks_p/proj_rel.py'},
@@ -68,6 +71,7 @@ proj = {"env": {"CLAUDE_PROJ_ONLY": "1"}, "hooks": {"PostToolUse": [{"matcher": 
     {"type": "command", "command": 'cd "$CLAUDE_PROJECT_DIR" && echo ok'},
     {"type": "command", "command": 'echo "$CLAUDE_PROJ_ONLY" | head -1'},
     {"type": "command", "command": 'echo "$CLAUDE_CONTEXT_WINDOW" | head -1'},
+    {"type": "command", "command": 'echo "$CLAUDE_MANAGED_VAR" | head -1'},
     {"type": "command", "command": f"{PY} {H}/shared_env.py"},
     {"type": "command", "command": f'{PY} "$CLAUDE_PROJECT_DIR"/hooks_p/projdir_swallow.py'},
 ]}]}}
@@ -85,7 +89,43 @@ other = {"hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [
     "type": "hook_non_blocking_error", "hookName": "PreToolUse:Bash", "exitCode": 1,
     "stderr": "boom", "command": f"{PY} {H}/x.py"}}) + "\n", encoding="utf-8")
 
-p = subprocess.run([sys.executable, "-X", "utf8", str(DOCTOR), "--claude-home", str(home), "--projects-root", str(proot)],
+# managed settings (its own folder, passed with --managed-dir) and plugins
+managed = tmp / "managed"
+(managed / "managed-settings.d").mkdir(parents=True)
+(managed / "managed-settings.json").write_text(json.dumps({"env": {"CLAUDE_MANAGED_VAR": "1"}, "hooks": {"SessionStart": [{"hooks": [
+    {"type": "command", "command": f"{PY} {H}/managed_swallow.py"}]}]}}), encoding="utf-8")
+(managed / "managed-settings.d" / "10-team.json").write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [
+    {"type": "command", "command": f"{PY} {H}/dropin_swallow.py"}]}]}}), encoding="utf-8")
+plug = tmp / "plug"
+SW = files["old_swallow.py"]
+for name, manifest, hooks_json, extra in (
+    ("good", {"name": "good", "hooks": ["./hooks/hooks.json", "./more.json",
+                                        {"PreToolUse": [{"hooks": [{"type": "command", "command": f'{PY} "${{CLAUDE_PLUGIN_ROOT}}/plug_inline.py"'}]}]}]},
+     {"Stop": [{"hooks": [{"type": "command", "command": f'{PY} "${{CLAUDE_PLUGIN_ROOT}}/plug_swallow.py"'}]}]},
+     {"more.json": json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": f'{PY} "${{CLAUDE_PLUGIN_ROOT}}/plug_more.py"'}]}]}}),
+      "plug_swallow.py": SW, "plug_more.py": SW, "plug_inline.py": SW,
+      "skills/s1/SKILL.md": "---\nname: s1\nhooks:\n  PreToolUse:\n    - matcher: Bash\n---\nbody\n"}),
+    ("off", {"name": "off"}, {"Stop": [{"hooks": [{"type": "command", "command": f'{PY} "${{CLAUDE_PLUGIN_ROOT}}/plug_off.py"'}]}]},
+     {"plug_off.py": SW}),
+    ("dflt", {"name": "dflt", "defaultEnabled": False},
+     {"Stop": [{"hooks": [{"type": "command", "command": f'{PY} "${{CLAUDE_PLUGIN_ROOT}}/plug_dflt.py"'}]}]}, {"plug_dflt.py": SW}),
+):
+    (plug / name / ".claude-plugin").mkdir(parents=True)
+    (plug / name / "hooks").mkdir()
+    (plug / name / ".claude-plugin" / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (plug / name / "hooks" / "hooks.json").write_text(json.dumps({"hooks": hooks_json}), encoding="utf-8")
+    for rel, body in extra.items():
+        (plug / name / rel).parent.mkdir(parents=True, exist_ok=True)
+        (plug / name / rel).write_text(body, encoding="utf-8")
+(home / "plugins").mkdir()
+(home / "plugins" / "installed_plugins.json").write_text(json.dumps({"version": 2, "plugins": {
+    f"{n}@mk": [{"scope": "user", "installPath": str(plug / n), "version": "1"}] for n in ("good", "off", "dflt")}}), encoding="utf-8")
+# frontmatter hooks in a user skill; 'hooks:' only in the body of another
+for n, body in (("fm", "---\nname: fm\nhooks:\n  Stop:\n    - hooks: []\n---\n"), ("nofm", "---\nname: nofm\n---\nhooks: in the body\n")):
+    (home / "skills" / n).mkdir(parents=True)
+    (home / "skills" / n / "SKILL.md").write_text(body, encoding="utf-8")
+
+p = subprocess.run([sys.executable, "-X", "utf8", str(DOCTOR), "--claude-home", str(home), "--projects-root", str(proot), "--managed-dir", str(managed)],
                    capture_output=True, text=True, encoding="utf-8",
                    env={**os.environ, "HOME": str(tmp), "USERPROFILE": str(tmp), "CLAUDE_PROJECT_DIR": str(tmp)})  # ~ = tmp (Windows Python reads USERPROFILE)
 out = p.stdout
@@ -124,6 +164,13 @@ CASES = [
     ("$HOME in a path resolves from the environment", not has("D1", "home_swallow.py") and any("HIGH D2 home_swallow.py" in l for l in lines)),
     ("${VAR} from the settings env resolves in a path", not has("D1", "envdir_swallow.py") and any("HIGH D2 envdir_swallow.py" in l for l in lines)),
     ("a global hook's $CLAUDE_PROJECT_DIR path is D0 (unresolved), not D1", has("D0", "proj_rel.py") and not has("D1", "proj_rel.py")),
+    ("managed settings and managed-settings.d hooks are analyzed", any("HIGH D2 managed_swallow.py" in l for l in lines) and any("HIGH D2 dropin_swallow.py" in l for l in lines)),
+    ("managed env counts for every hook", not any(" D6 " in l and "CLAUDE_MANAGED_VAR" in l for l in lines)),
+    ("an enabled plugin's hooks are analyzed (hooks.json, a plugin.json path, an inline map)", all(any(f"HIGH D2 {n}" in l for l in lines) for n in ("plug_swallow.py", "plug_more.py", "plug_inline.py"))),
+    ("hooks.json listed again in plugin.json is read once", sum(l == "- [plugin:good] Stop(*) plug_swallow.py" for l in out.splitlines()) == 1),
+    ("a disabled plugin (enabledPlugins false · defaultEnabled false) is not analyzed, only named", not any("plug_off.py" in l or "plug_dflt.py" in l for l in out.splitlines()) and "off@mk" in out and "dflt@mk" in out),
+    ("frontmatter hooks are D0 (user skill, plugin skill) · 'hooks:' in the body is not", has("D0", "[global] fm") and has("D0", "[plugin:good] s1") and not has("D0", "nofm")),
+    ("a non-Python script registered twice is analyzed once (one D6, one D2 INFO)", sum(" D6 twice.sh" in l for l in lines) == 1 and sum(" D2 " in l and "twice.sh" in l for l in lines) == 1),
     ("D3 a SessionEnd / InstructionsLoaded hook is flagged: its death is never recorded", has("D3", "SessionEnd · not recorded") and has("D3", "InstructionsLoaded · not recorded")),
     ("D3 an unmeasured event (PreCompact) is flagged as not measured", has("D3", "PreCompact · not measured")),
     ("D3 a measured, recorded event (PreToolUse) gets no note", not any(" D3 " in l and l.split(" D3 ", 1)[1].startswith("PreToolUse ·") for l in lines)),

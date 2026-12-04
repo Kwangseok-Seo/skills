@@ -1,14 +1,14 @@
 # harness doctor — 진단 스크립트 점검 항목
 
 ```
-python -X utf8 scripts/harness_doctor.py [--claude-home DIR] [--projects-root DIR]
+python -X utf8 scripts/harness_doctor.py [--claude-home DIR] [--projects-root DIR] [--managed-dir DIR]
 ```
 
 조사형이라 늘 exit 0 이다. 발견마다 심각도와, 사람이 정해야 하면 `판단` 표시가 붙는다. hook 을 실행하지 않는다.
 
 | 점검 | 보는 것 | 출처 |
 |---|---|---|
-| D0 | **분석하지 않은** hook (명령에서 스크립트를 못 찾았거나, 경로에 풀 수 없는 변수가 있다 — 예: 전역 hook 의 `$CLAUDE_PROJECT_DIR`) | 변이 검사에서 진단기 자신이 따옴표 경로의 hook 을 조용히 건너뛰고 있었다 |
+| D0 | **분석하지 않은** hook (명령에서 스크립트를 못 찾았거나, 경로에 풀 수 없는 변수가 있다 — 예: 전역 hook 의 `$CLAUDE_PROJECT_DIR`), 그리고 스킬 · agent frontmatter 에 선언된 hook | 변이 검사에서 진단기 자신이 따옴표 경로의 hook 을 조용히 건너뛰고 있었다 |
 | D1 | 실행 파일 · 스크립트 존재. 경로는 셸처럼 푼다: `~`, 환경과 settings `env` 의 `$VAR` / `${VAR}`, 프로젝트 hook 의 `$CLAUDE_PROJECT_DIR` 는 그 프로젝트 폴더 | 실험: 실행 파일이 없으면 호출마다 exit 127 |
 | D2 | 넓은 `except` 가 exit 0 으로 삼키나 (최상위 HIGH / 내부 MED). reconfigure 와 stderr 쓰기만 감싼 try 는 제외. **stdout 쓰기는 본업이라 제외하지 않음** | 전역 hook 8개가 모두 삼키고 있었다. 프로젝트 hook 하나는 자기 stdout 쓰기를 삼켰다 |
 | D3 | transcript 의 `hook_non_blocking_error` (모델에겐 안 보이는 사망 기록) | 실험: `exit 1` · 실행 파일 없음 둘 다 기록된다 — 단 hook 이 먼저 exit 0 으로 끝나지 않을 때만 |
@@ -27,6 +27,18 @@ python -X utf8 scripts/harness_doctor.py [--claude-home DIR] [--projects-root DI
 
 **대상 2 가 점검 목록에 더한 것**: D0, D6, 따옴표 친 경로 파싱, 공유 hook 표시, D2 의 stdout 규칙. 대상 1 만으로 확정했다면 다섯 다 빠졌다.
 
+## 어디서 hook 을 읽나
+
+| 출처 | 읽나 | 방법 |
+|---|---|---|
+| managed settings | 읽음 | 시스템 폴더(`C:/Program Files/ClaudeCode`, `/Library/Application Support/ClaudeCode`, `/etc/claude-code`; `--managed-dir` 로 바꿈)의 `managed-settings.json` 과 `managed-settings.d/*.json`. 그 `env` 는 모든 hook 에 적용 |
+| 전역 · 프로젝트 settings | 읽음 | `settings.json` 과 `settings.local.json` |
+| plugin | 켜진 것 | `installed_plugins.json` 에서 목록을 얻는다. `enabledPlugins`(사용자 settings, 그다음 managed)로, 언급이 없으면 manifest 의 `defaultEnabled`(기본 true)로 켜짐을 정한다. hook 은 `hooks/hooks.json` 과 `plugin.json` 의 `hooks`(경로, 인라인 맵, 둘 다)에서, `${CLAUDE_PLUGIN_ROOT}` 는 풀어서 읽는다. hook 이 있는데 꺼진 plugin 은 이름만 출력 |
+| 스킬 · agent frontmatter 의 `hooks:` | 찾기만, 분석 안 함 | 사용자·프로젝트·켜진 plugin 의 스킬, 사용자·프로젝트 agent. D0 INFO 로 보고 |
+| registry / plist / 서버 managed 정책, `--settings`, `--plugin-dir`, 프로젝트별 `enabledPlugins` | 안 읽음 | 실행할 때 이 목록을 출력한다 |
+
+공식 marketplace 의 실제 plugin 4개(hook 21개)로 확인했다: 모두 파싱됐고, 꺼진 하나는 이름만 나왔고, 스킬 frontmatter 의 hook 을 찾았다.
+
 ## 어느 이벤트가 hook 의 죽음을 기록하나
 
 `claude -p` (Claude Code 2.1.336)로 쟀다: 이벤트마다 표식 줄을 쓰고, 태그 붙은 stderr 와 함께 exit 1 하거나 stdout 과 함께 exit 0 하는 hook 을 걸었다.
@@ -41,12 +53,12 @@ Windows 측정이고, InstructionsLoaded 는 macOS 결과와 같다. 대화형 �
 
 ## 시험
 
-- `tests/test_doctor.py` 29/29: 위 결함 모양의 fixture 를 잡고, 고친 모양은 안 잡는다
-- `tests/mutate.py` 17/17: 점검 로직을 하나씩 망가뜨리면 시험이 실패한다. 변이 검사가 진단기의 구멍 2개(따옴표 경로를 조용히 건너뜀, `sys.exit(2)` 미검증)를 찾았다
+- `tests/test_doctor.py` 36/36: 위 결함 모양의 fixture 를 잡고, 고친 모양은 안 잡는다
+- `tests/mutate.py` 27/27: 점검 로직을 하나씩 망가뜨리면 시험이 실패한다. 변이 검사가 진단기의 구멍 2개(따옴표 경로를 조용히 건너뜀, `sys.exit(2)` 미검증)를 찾았다
 
 ## 한계
 
-- Python hook 만 정적 분석한다. `.ps1` · `.sh` · 외부 바이너리는 D0/D2 INFO 로 넘긴다
+- Python hook 만 정적 분석한다. `.ps1` · `.sh` 는 `$CLAUDE_*` 만 읽는다(등록처가 몇 곳이든 스크립트당 한 번). 이들과 외부 바이너리는 D0/D2 INFO 로 넘긴다
 - `KNOWN_ENV` 는 문서에서 확인한 4개뿐이다. 빠진 게 있으면 D6 이 오탐한다(판단 표시)
 - settings 의 `env` 블록은 그 범위의 hook 에 적용한다: 전역 settings 는 모든 hook, 프로젝트 settings 는 그 프로젝트 hook. 여러 곳에 등록된 스크립트는 그 모든 곳이 정의한 변수만 면제한다
 - D2 HIGH 가 과하게 매기는 최상위 handler 모양이 둘 있다: 실패를 기록하고 계속 일하는 것(예: `except Exception: payload, parsed = raw[:N], False` 뒤에 기록을 쓴다), 그리고 fail-closed 가지가 `sys.exit(2)` 리터럴이 아니라 helper 의 반환값으로 exit 2 를 내는 혼합형. HIGH 에 손대기 전에 handler 를 읽는다

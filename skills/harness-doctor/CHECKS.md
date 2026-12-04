@@ -1,14 +1,14 @@
 # harness doctor — what the diagnostic script checks
 
 ```
-python -X utf8 scripts/harness_doctor.py [--claude-home DIR] [--projects-root DIR]
+python -X utf8 scripts/harness_doctor.py [--claude-home DIR] [--projects-root DIR] [--managed-dir DIR]
 ```
 
 Survey-type: always exits 0. Every finding carries a severity, and `judge` when a person has to decide. It never runs a hook.
 
 | Check | Looks at | Where it came from |
 |---|---|---|
-| D0 | hooks it **could not analyze** (no script path in the command, or a path variable it cannot resolve — e.g. `$CLAUDE_PROJECT_DIR` in a global hook) | a mutation test found the checker itself silently skipping a hook with a quoted path |
+| D0 | hooks it **could not analyze** (no script path in the command, or a path variable it cannot resolve — e.g. `$CLAUDE_PROJECT_DIR` in a global hook), and hooks declared in skill · agent frontmatter | a mutation test found the checker itself silently skipping a hook with a quoted path |
 | D1 | interpreter · script exists. Paths are expanded as the shell does: `~`, `$VAR` / `${VAR}` from the environment and the settings `env`, and `$CLAUDE_PROJECT_DIR` as the project a project hook belongs to | an experiment: a missing interpreter exits 127 on every call |
 | D2 | a broad `except` that swallows with exit 0 (top level HIGH / inner MED). A try wrapping only reconfigure or a stderr write is excluded. **A stdout write is the hook's real work and is not excluded** | eight global hooks that all swallowed; a project hook that swallowed its own stdout write |
 | D3 | `hook_non_blocking_error` in transcripts (death records the model never sees) | an experiment: `exit 1` and a missing interpreter are both recorded — but only if the hook does not exit 0 first |
@@ -27,6 +27,18 @@ Survey-type: always exits 0. Every finding carries a severity, and `judge` when 
 
 **What target 2 added to the checklist**: D0, D6, quoted-path parsing, the shared-hook note, D2's stdout rule. A checklist built from target 1 alone would have missed all five.
 
+## Where it reads hooks
+
+| Source | Read | How |
+|---|---|---|
+| managed settings | yes | `managed-settings.json` and `managed-settings.d/*.json` in the system folder (`C:/Program Files/ClaudeCode`, `/Library/Application Support/ClaudeCode`, `/etc/claude-code`; override with `--managed-dir`). Its `env` counts for every hook |
+| global · project settings | yes | `settings.json` and `settings.local.json` |
+| plugins | enabled ones | `installed_plugins.json` lists them. A plugin is on per `enabledPlugins` (user settings, then managed), otherwise per its manifest's `defaultEnabled` (true). Hooks come from `hooks/hooks.json` and `plugin.json`'s `hooks` (path, inline map, or both); `${CLAUDE_PLUGIN_ROOT}` is resolved. Disabled plugins with hooks are only named |
+| skill · agent frontmatter `hooks:` | found, not analyzed | user, project and enabled plugins' skills; user and project agents. Reported as D0 INFO |
+| registry / plist / server-managed policy, `--settings`, `--plugin-dir`, project-level `enabledPlugins` | no | the run prints this list |
+
+Checked against four real plugins from the official marketplace (21 hooks): all parsed, a disabled one named, a skill's frontmatter hooks found.
+
 ## Which events record a hook's death
 
 Measured with `claude -p` (Claude Code 2.1.336): a hook on each event that writes a marker line, then either exits 1 with a tagged stderr line or exits 0 with a stdout line.
@@ -41,12 +53,12 @@ Windows; macOS agrees for InstructionsLoaded. Interactive mode and other events 
 
 ## Tests
 
-- `tests/test_doctor.py` 29/29: catches fixtures shaped like the defects above, not the fixed shapes
-- `tests/mutate.py` 17/17: breaking each piece of check logic fails the tests. Mutation found two holes in the checker (it silently skipped quoted paths; `sys.exit(2)` was untested)
+- `tests/test_doctor.py` 36/36: catches fixtures shaped like the defects above, not the fixed shapes
+- `tests/mutate.py` 27/27: breaking each piece of check logic fails the tests. Mutation found two holes in the checker (it silently skipped quoted paths; `sys.exit(2)` was untested)
 
 ## Limits
 
-- Only Python hooks are analyzed statically. `.ps1` · `.sh` · external binaries are passed on as D0/D2 INFO
+- Only Python hooks are analyzed statically. `.ps1` · `.sh` are read only for `$CLAUDE_*` (once per script, however many places register it); they and external binaries are passed on as D0/D2 INFO
 - `KNOWN_ENV` holds the 4 variables confirmed in the docs. If one is missing, D6 raises a false hit (marked `judge`)
 - A settings file's `env` block counts for the hooks of its own scope: the global one for every hook, a project's for that project's hooks. A script registered in several places is exempt only from the variables every one of those places defines
 - D2 HIGH overstates two shapes of top-level handler: one that records the failure and keeps working (e.g. `except Exception: payload, parsed = raw[:N], False`, then the record is written), and a mixed one whose fail-closed branch returns a helper's exit 2 instead of a literal `sys.exit(2)`. Read the handler before acting on the HIGH
