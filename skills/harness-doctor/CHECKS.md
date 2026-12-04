@@ -9,12 +9,12 @@ Survey-type: always exits 0. Every finding carries a severity, and `judge` when 
 | Check | Looks at | Where it came from |
 |---|---|---|
 | D0 | hooks it **could not analyze** (no script path in the command) | a mutation test found the checker itself silently skipping a hook with a quoted path |
-| D1 | interpreter · script exists | an experiment: a missing interpreter exits 127 on every call |
+| D1 | interpreter · script exists (a leading `~` is expanded, as the shell does) | an experiment: a missing interpreter exits 127 on every call |
 | D2 | a broad `except` that swallows with exit 0 (top level HIGH / inner MED). A try wrapping only reconfigure or a stderr write is excluded. **A stdout write is the hook's real work and is not excluded** | eight global hooks that all swallowed; a project hook that swallowed its own stdout write |
 | D3 | `hook_non_blocking_error` in transcripts (death records the model never sees) | an experiment: `exit 1` and a missing interpreter are both recorded — but only if the hook does not exit 0 first |
 | D4 | deny JSON mixed with exit 2 · a blocking hook with no TAG | one blocking hook used exit 2 while the rest used deny JSON |
 | D5 | another .py copying a hook's tag, or a sentence fragment of its wording (contains a space, 12+ characters) | a dashboard counting a hook by its wording; single identifiers were dropped after the first run produced 36 noisy hits |
-| D6 | reading an undocumented `$CLAUDE_*` | a formatter hook read `$CLAUDE_TOOL_INPUT`; an experiment showed it is **empty** (the input, 746 bytes, arrives on stdin), so the hook had never worked |
+| D6 | reading an undocumented `$CLAUDE_*` that no settings `env` block in the hook's scope defines | a formatter hook read `$CLAUDE_TOOL_INPUT`; an experiment showed it is **empty** (the input, 746 bytes, arrives on stdin), so the hook had never worked |
 | D7 | `hook_success` injection count · average size | warning-hook candidates and context cost |
 | D8 | does `wc -m` count bytes · Python's default encoding · a Bash PreToolUse hook that is not a script (a command rewriter) | a length rule mismeasured in bytes; a cp949 console crash; a command rewriter whose grep gave a false hit with exit 0 |
 
@@ -29,13 +29,16 @@ Survey-type: always exits 0. Every finding carries a severity, and `judge` when 
 
 ## Tests
 
-- `tests/test_doctor.py` 17/17: catches fixtures shaped like the defects above, not the fixed shapes
-- `tests/mutate.py` 7/7: breaking each piece of check logic fails the tests. Mutation found two holes in the checker (it silently skipped quoted paths; `sys.exit(2)` was untested)
+- `tests/test_doctor.py` 22/22: catches fixtures shaped like the defects above, not the fixed shapes
+- `tests/mutate.py` 11/11: breaking each piece of check logic fails the tests. Mutation found two holes in the checker (it silently skipped quoted paths; `sys.exit(2)` was untested)
 
 ## Limits
 
 - Only Python hooks are analyzed statically. `.ps1` · `.sh` · external binaries are passed on as D0/D2 INFO
 - `KNOWN_ENV` holds the 4 variables confirmed in the docs. If one is missing, D6 raises a false hit (marked `judge`)
+- A settings file's `env` block counts for the hooks of its own scope: the global one for every hook, a project's for that project's hooks. A script registered in several places is exempt only from the variables every one of those places defines
+- D2 HIGH overstates two shapes of top-level handler: one that records the failure and keeps working (e.g. `except Exception: payload, parsed = raw[:N], False`, then the record is written), and a mixed one whose fail-closed branch returns a helper's exit 2 instead of a literal `sys.exit(2)`. Read the handler before acting on the HIGH
+- D3 cannot see `InstructionsLoaded` hooks die. A hook on that event that writes to stderr and exits 1 left no `hook_non_blocking_error` and no attachment at all, and `claude -p` stderr was byte-identical to a control run (macOS, `-p` only; interactive mode not measured). For that event the hook's own output file is the only channel
 - D5 sees string literals only. It misses regexes and assembled wording
 - Relay rates, threshold-vs-rule checks and the clause ledger are judgment steps, not here — they are in SKILL.md
-- Run on one Windows + Git Bash + Anaconda machine only
+- Run on Windows + Git Bash + Anaconda, and on macOS (Python 3.14 — tests and mutation passed unmodified)

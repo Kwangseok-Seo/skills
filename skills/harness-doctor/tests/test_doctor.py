@@ -1,6 +1,7 @@
 """harness_doctor tests — fixtures shaped like defects that actually occurred: what must be caught and what must not.
 Arg 1 = the doctor to test (default: ../scripts/harness_doctor.py — mutants run through the same tests)."""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -11,7 +12,7 @@ DOCTOR = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent.paren
 tmp = Path(tempfile.mkdtemp(prefix="doctor_"))
 home, proot = tmp / "claude", tmp / "projects"
 hooks = home / "hooks"
-for d in (hooks, home / "projects" / "p", proot / "proj" / ".claude", proot / "proj" / "tools"):
+for d in (hooks, home / "projects" / "p", proot / "proj" / ".claude", proot / "proj" / "tools", proot / "other" / ".claude"):
     d.mkdir(parents=True)
 PY = sys.executable.replace("\\", "/")
 H = hooks.as_posix()
@@ -31,11 +32,13 @@ files = {
     "exit2.py": 'import sys, json\nTAG = "[exit2]"\n\ndef main():\n    print(json.dumps({"hookSpecificOutput": {"permissionDecision": "deny"}}))\n\nif __name__ == "__main__":\n    main()\n    sys.exit(2)\n',
     # a tagged blocking hook — the one a dashboard will copy wording from
     "tagged.py": 'import sys, json\nTAG = "[tagged-block]"\nREASON = f"{TAG} this command will not run as written — rewrite it"\n\ndef main():\n    print(json.dumps({"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": REASON}}))\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n',
+    "tilde_swallow.py": 'import sys, json\n\ndef main():\n    json.load(sys.stdin)\n    return 0\n\nif __name__ == "__main__":\n    try:\n        sys.exit(main())\n    except Exception:\n        sys.exit(0)\n',
+    "shared_env.py": 'import os, sys\nos.environ.get("CLAUDE_PROJ_ONLY")\nsys.exit(0)\n',
 }
 for n, s in files.items():
     (hooks / n).write_text(s, encoding="utf-8")
 
-settings = {"hooks": {
+settings = {"env": {"CLAUDE_CONTEXT_WINDOW": "1000000"}, "hooks": {
     "SessionStart": [{"matcher": "", "hooks": [
         {"type": "command", "command": f"{PY} {H}/old_swallow.py"},
         {"type": "command", "command": f'{PY} "{H}/clean.py"'},          # quoted path
@@ -46,15 +49,24 @@ settings = {"hooks": {
         {"matcher": "Agent", "hooks": [{"type": "command", "command": f"{PY} {H}/inner_swallow.py"},
                                        {"type": "command", "command": f"{PY} {H}/mixed.py"}]},
         {"matcher": "Bash", "hooks": [{"type": "command", "command": f"{PY} {H}/tagged.py"},
-                                      {"type": "command", "command": f"{PY} {H}/exit2.py"}]},
+                                      {"type": "command", "command": f"{PY} {H}/exit2.py"},
+                                      {"type": "command", "command": f"{PY} ~/claude/hooks/tilde_swallow.py"}]},
     ],
 }}
 (home / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
-proj = {"hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [
+proj = {"env": {"CLAUDE_PROJ_ONLY": "1"}, "hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [
     {"type": "command", "command": 'F=$(echo "$CLAUDE_TOOL_INPUT" | head -1); [ -n "$F" ] && echo x'},
     {"type": "command", "command": 'cd "$CLAUDE_PROJECT_DIR" && echo ok'},
+    {"type": "command", "command": 'echo "$CLAUDE_PROJ_ONLY" | head -1'},
+    {"type": "command", "command": 'echo "$CLAUDE_CONTEXT_WINDOW" | head -1'},
+    {"type": "command", "command": f"{PY} {H}/shared_env.py"},
 ]}]}}
 (proot / "proj" / ".claude" / "settings.json").write_text(json.dumps(proj), encoding="utf-8")
+other = {"hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [
+    {"type": "command", "command": 'echo "$CLAUDE_PROJ_ONLY" | head -1'},
+    {"type": "command", "command": f"{PY} {H}/shared_env.py"},
+]}]}}
+(proot / "other" / ".claude" / "settings.json").write_text(json.dumps(other), encoding="utf-8")
 (proot / "proj" / "tools" / "dash.py").write_text('BLOCKED = "this command will not run as written"\n', encoding="utf-8")
 (proot / "proj" / "tools" / "dash_ident.py").write_text('KEY = "permissionDecisionReason"\nNAME = "subagent_type_field"\n', encoding="utf-8")
 (proot / "proj" / "tools" / "dash_tag.py").write_text('T = "[tagged-block]"\n', encoding="utf-8")
@@ -63,7 +75,8 @@ proj = {"hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [
     "stderr": "boom", "command": f"{PY} {H}/x.py"}}) + "\n", encoding="utf-8")
 
 p = subprocess.run([sys.executable, "-X", "utf8", str(DOCTOR), "--claude-home", str(home), "--projects-root", str(proot)],
-                   capture_output=True, text=True, encoding="utf-8")
+                   capture_output=True, text=True, encoding="utf-8",
+                   env={**os.environ, "HOME": str(tmp), "USERPROFILE": str(tmp)})  # ~ = tmp (Windows Python reads USERPROFILE)
 out = p.stdout
 lines = [l for l in out.splitlines() if l.startswith("- ") and (" D" in l[:12])]
 
@@ -90,6 +103,11 @@ CASES = [
     ("D5 a single identifier is not caught", not has("D5", "dash_ident.py")),
     ("D6 $CLAUDE_TOOL_INPUT", "CLAUDE_TOOL_INPUT" in out and any(" D6 " in l for l in lines)),
     ("D6 documented $CLAUDE_PROJECT_DIR is not caught", "reads $CLAUDE_PROJECT_DIR" not in out),  # judged on the finding text, not the command in the hook list
+    ("a ~ path is expanded: no D1, and its swallow is found", not has("D1", "tilde_swallow.py") and any("HIGH D2 tilde_swallow.py" in l for l in lines)),
+    ("D6 a variable the global settings env defines is not caught (project hooks too)", not any(" D6 " in l and "CLAUDE_CONTEXT_WINDOW" in l for l in lines)),
+    ("D6 a project's env covers its own hooks", not any(" D6 [proj]" in l and "CLAUDE_PROJ_ONLY" in l for l in lines)),
+    ("D6 a project's env does not reach another project's hooks", any(" D6 [other]" in l and "CLAUDE_PROJ_ONLY" in l for l in lines)),
+    ("D6 a script shared by two projects is exempt only where every registration defines the variable", has("D6", "shared_env.py")),
     ("D3 death history", has("D3", "PreToolUse:Bash")),
     ("exit 0 (survey-type)", p.returncode == 0),
 ]

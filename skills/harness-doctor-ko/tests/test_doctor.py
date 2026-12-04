@@ -1,6 +1,7 @@
 """harness_doctor 시험 — 실제로 나왔던 결함 모양을 fixture 로 만들고, 잡아야 할 것과 잡으면 안 되는 것을 본다.
 인자1 = 시험할 doctor 경로 (기본: ../scripts/harness_doctor.py — 변이본도 같은 시험으로 돌린다)."""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -11,7 +12,7 @@ DOCTOR = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent.paren
 tmp = Path(tempfile.mkdtemp(prefix="doctor_"))
 home, proot = tmp / "claude", tmp / "projects"
 hooks = home / "hooks"
-for d in (hooks, home / "projects" / "p", proot / "proj" / ".claude", proot / "proj" / "tools"):
+for d in (hooks, home / "projects" / "p", proot / "proj" / ".claude", proot / "proj" / "tools", proot / "other" / ".claude"):
     d.mkdir(parents=True)
 PY = sys.executable.replace("\\", "/")
 H = hooks.as_posix()
@@ -31,11 +32,13 @@ files = {
     "exit2.py":'import sys, json\nTAG = "[exit2]"\n\ndef main():\n    print(json.dumps({"hookSpecificOutput": {"permissionDecision": "deny"}}))\n\nif __name__ == "__main__":\n    main()\n    sys.exit(2)\n',
     # 태그 있는 차단 hook — 계기판이 문구를 복제할 대상
     "tagged.py": 'import sys, json\nTAG = "[tagged-block]"\nREASON = f"{TAG} 이 명령은 쓴 대로 실행되지 않는다 — 다시 써라"\n\ndef main():\n    print(json.dumps({"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": REASON}}))\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n',
+    "tilde_swallow.py": 'import sys, json\n\ndef main():\n    json.load(sys.stdin)\n    return 0\n\nif __name__ == "__main__":\n    try:\n        sys.exit(main())\n    except Exception:\n        sys.exit(0)\n',
+    "shared_env.py": 'import os, sys\nos.environ.get("CLAUDE_PROJ_ONLY")\nsys.exit(0)\n',
 }
 for n, s in files.items():
     (hooks / n).write_text(s, encoding="utf-8")
 
-settings = {"hooks": {
+settings = {"env": {"CLAUDE_CONTEXT_WINDOW": "1000000"}, "hooks": {
     "SessionStart": [{"matcher": "", "hooks": [
         {"type": "command", "command": f"{PY} {H}/old_swallow.py"},
         {"type": "command", "command": f'{PY} "{H}/clean.py"'},          # 따옴표 경로
@@ -46,15 +49,24 @@ settings = {"hooks": {
         {"matcher": "Agent", "hooks": [{"type": "command", "command": f"{PY} {H}/inner_swallow.py"},
                                        {"type": "command", "command": f"{PY} {H}/mixed.py"}]},
         {"matcher": "Bash", "hooks": [{"type": "command", "command": f"{PY} {H}/tagged.py"},
-                                      {"type": "command", "command": f"{PY} {H}/exit2.py"}]},
+                                      {"type": "command", "command": f"{PY} {H}/exit2.py"},
+                                      {"type": "command", "command": f"{PY} ~/claude/hooks/tilde_swallow.py"}]},
     ],
 }}
 (home / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
-proj = {"hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [
+proj = {"env": {"CLAUDE_PROJ_ONLY": "1"}, "hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [
     {"type": "command", "command": 'F=$(echo "$CLAUDE_TOOL_INPUT" | head -1); [ -n "$F" ] && echo x'},
     {"type": "command", "command": 'cd "$CLAUDE_PROJECT_DIR" && echo ok'},
+    {"type": "command", "command": 'echo "$CLAUDE_PROJ_ONLY" | head -1'},
+    {"type": "command", "command": 'echo "$CLAUDE_CONTEXT_WINDOW" | head -1'},
+    {"type": "command", "command": f"{PY} {H}/shared_env.py"},
 ]}]}}
 (proot / "proj" / ".claude" / "settings.json").write_text(json.dumps(proj), encoding="utf-8")
+other = {"hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [
+    {"type": "command", "command": 'echo "$CLAUDE_PROJ_ONLY" | head -1'},
+    {"type": "command", "command": f"{PY} {H}/shared_env.py"},
+]}]}}
+(proot / "other" / ".claude" / "settings.json").write_text(json.dumps(other), encoding="utf-8")
 (proot / "proj" / "tools" / "dash.py").write_text('BLOCKED = "이 명령은 쓴 대로 실행되지 않는다"\n', encoding="utf-8")
 (proot / "proj" / "tools" / "dash_ident.py").write_text('KEY = "permissionDecisionReason"\nNAME = "subagent_type_field"\n', encoding="utf-8")
 (proot / "proj" / "tools" / "dash_tag.py").write_text('T = "[tagged-block]"\n', encoding="utf-8")
@@ -63,7 +75,8 @@ proj = {"hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [
     "stderr": "boom", "command": f"{PY} {H}/x.py"}}) + "\n", encoding="utf-8")
 
 p = subprocess.run([sys.executable, "-X", "utf8", str(DOCTOR), "--claude-home", str(home), "--projects-root", str(proot)],
-                   capture_output=True, text=True, encoding="utf-8")
+                   capture_output=True, text=True, encoding="utf-8",
+                   env={**os.environ, "HOME": str(tmp), "USERPROFILE": str(tmp)})  # ~ = tmp (Windows Python reads USERPROFILE)
 out = p.stdout
 lines = [l for l in out.splitlines() if l.startswith("- ") and (" D" in l[:12])]
 
@@ -90,6 +103,11 @@ CASES = [
     ("D5 식별자 한 단어는 안 잡힘", not has("D5", "dash_ident.py")),
     ("D6 $CLAUDE_TOOL_INPUT", "CLAUDE_TOOL_INPUT" in out and any(" D6 " in l for l in lines)),
     ("D6 문서에 있는 $CLAUDE_PROJECT_DIR 은 안 잡힘", "$CLAUDE_PROJECT_DIR 를 읽는다" not in out),  # 목록 줄의 명령 문자열이 아니라 발견 문구로 판정
+    ("~ 경로를 푼다: D1 없음, 그 hook 의 삼킴을 찾음", not has("D1", "tilde_swallow.py") and any("HIGH D2 tilde_swallow.py" in l for l in lines)),
+    ("D6 전역 settings env 가 정의한 변수는 안 잡힘 (프로젝트 hook 도)", not any(" D6 " in l and "CLAUDE_CONTEXT_WINDOW" in l for l in lines)),
+    ("D6 프로젝트 env 는 그 프로젝트 hook 을 덮는다", not any(" D6 [proj]" in l and "CLAUDE_PROJ_ONLY" in l for l in lines)),
+    ("D6 프로젝트 env 는 다른 프로젝트 hook 에 닿지 않는다", any(" D6 [other]" in l and "CLAUDE_PROJ_ONLY" in l for l in lines)),
+    ("D6 두 프로젝트가 공유한 스크립트는 모든 등록처가 정의한 변수만 면제", has("D6", "shared_env.py")),
     ("D3 사망 이력", has("D3", "PreToolUse:Bash")),
     ("exit 0 (조사형)", p.returncode == 0),
 ]
