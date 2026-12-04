@@ -10,7 +10,7 @@ Survey-type: always exits 0. Every finding carries a severity, and `judge` when 
 |---|---|---|
 | D0 | hooks it **could not analyze** (no script path in the command, or a path variable it cannot resolve — e.g. `$CLAUDE_PROJECT_DIR` in a global hook), and hooks declared in skill · agent frontmatter | a mutation test found the checker itself silently skipping a hook with a quoted path |
 | D1 | interpreter · script exists. Paths are expanded as the shell does: `~`, `$VAR` / `${VAR}` from the environment and the settings `env`, and `$CLAUDE_PROJECT_DIR` as the project a project hook belongs to | an experiment: a missing interpreter exits 127 on every call |
-| D2 | a broad `except` that swallows with exit 0 (top level HIGH / inner MED). A try wrapping only reconfigure or a stderr write is excluded. **A stdout write is the hook's real work and is not excluded**. Two top-level shapes are MED instead of HIGH: `mixed` (a `return` hands back a computed exit code, e.g. `return block()`) and `continue` (main() keeps working after the try, and the handler does more than `pass`). A main() handler that returns a nonzero constant is not a swallow | eight global hooks that all swallowed; a project hook that swallowed its own stdout write |
+| D2 | a broad `except` that swallows with exit 0 (top level HIGH / inner MED). A try wrapping only reconfigure or a stderr write is excluded. **A stdout write is the hook's real work and is not excluded**. Three top-level shapes are MED instead of HIGH: `reported` (the handler prints a `systemMessage`), `mixed` (a `return` hands back a computed exit code, e.g. `return block()`) and `continue` (main() keeps working after the try, and the handler does more than `pass`). A main() handler that returns a nonzero constant is not a swallow | eight global hooks that all swallowed; a project hook that swallowed its own stdout write |
 | D3 | `hook_non_blocking_error` in transcripts (death records the model never sees) | an experiment: `exit 1` and a missing interpreter are both recorded — but only if the hook does not exit 0 first |
 | D4 | deny JSON mixed with exit 2 · a blocking hook with no TAG | one blocking hook used exit 2 while the rest used deny JSON |
 | D5 | another .py copying a hook's tag, or a sentence fragment of its wording (contains a space, 12+ characters) | a dashboard counting a hook by its wording; single identifiers were dropped after the first run produced 36 noisy hits |
@@ -58,17 +58,30 @@ Measured with `claude -p` (Claude Code 2.1.336, Windows): a hook on all 34 docum
 
 The doctor holds the sets as `DEATH_RECORDED` / `DEATH_UNRECORDED`. Every hook on an event outside `DEATH_RECORDED` gets a D3 INFO, so "0 recorded deaths" is never read as covering it.
 
+## Where a hook's systemMessage shows up
+
+A hook printing `{"systemMessage": "..."}` and exiting 0 (hookify's error path), on UserPromptSubmit · PreToolUse · PostToolUse · Stop, `claude -p`, Claude Code 2.1.336, Windows:
+
+| Where | Shown |
+|---|---|
+| plain `claude -p` output (stdout · stderr) | no |
+| `claude -p --output-format stream-json --verbose` | yes, as `system/informational` events |
+| transcript | yes, as a `hook_system_message` attachment that names the event but not the command |
+| interactive screen | not measured |
+
+So a handler that reports through `systemMessage` leaves a record. D2 rates it MED (`reported`) rather than HIGH, and D3 counts `hook_system_message` by event.
+
 ## Tests
 
-- `tests/test_doctor.py` 43/43: catches fixtures shaped like the defects above, not the fixed shapes
-- `tests/mutate.py` 34/34: breaking each piece of check logic fails the tests. Mutation found two holes in the checker (it silently skipped quoted paths; `sys.exit(2)` was untested)
+- `tests/test_doctor.py` 45/45: catches fixtures shaped like the defects above, not the fixed shapes
+- `tests/mutate.py` 36/36: breaking each piece of check logic fails the tests. Mutation found two holes in the checker (it silently skipped quoted paths; `sys.exit(2)` was untested)
 
 ## Limits
 
 - Only Python hooks are analyzed statically. `.ps1` · `.sh` are read only for `$CLAUDE_*` (once per script, however many places register it); they and external binaries are passed on as D0/D2 INFO
 - `KNOWN_ENV` holds the 7 variables in the hooks and plugins reference, plus the `CLAUDE_PLUGIN_OPTION_` prefix. If the docs add one, D6 raises a false hit (marked `judge`)
 - A settings file's `env` block counts for the hooks of its own scope: the global one for every hook, a project's for that project's hooks. A script registered in several places is exempt only from the variables every one of those places defines
-- D2 `continue` cannot tell whether the handler records what failed, and `mixed` cannot tell which branches exit 0 — both are `judge`. A handler that reports through a `systemMessage` JSON line is still HIGH; whether the user sees that message on exit 0 has not been measured
+- D2 `continue` cannot tell whether the handler records what failed, and `mixed` cannot tell which branches exit 0 — both are `judge`. `reported` cannot tell which hook sent a `hook_system_message`, since the record carries no command
 - D3 cannot see deaths on SessionEnd, InstructionsLoaded, MessageDisplay or CwdChanged, and 19 events could not be measured — see the table above. On those events the hook's own log file is the only channel
 - D5 sees string literals only. It misses regexes and assembled wording
 - Relay rates, threshold-vs-rule checks and the clause ledger are judgment steps, not here — they are in SKILL.md

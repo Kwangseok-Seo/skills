@@ -41,6 +41,8 @@ MUTANTS = {
     "continue shape off": ('            return "continue"\n', '            return "swallow"\n'),
     "pass-only handler counted as continue": (' and not all(isinstance(st, ast.Pass) for st in h.body)', ""),
     "return of a nonzero constant read as swallow": ('if top and isinstance(n, ast.Return) and isinstance(n.value, ast.Constant)', "if False"),
+    "reported shape off": ('            return "reported"\n', '            return "swallow"\n'),
+    "hook_system_message not counted": ('sysmsg[a.get("hookEvent") or a.get("hookName") or "?"] += 1', "pass"),
 }
 bad = 0
 for label, (a, b) in MUTANTS.items():

@@ -49,6 +49,9 @@ files = {
     # a main() handler that returns 1 dies visibly
     "return_one.py": 'import sys, json\n\ndef main():\n    try:\n        json.load(sys.stdin)\n    except Exception as e:\n'
                      '        sys.stderr.write(str(e))\n        return 1\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n',
+    # hookify's error path: report through systemMessage, then exit 0
+    "reported_hook.py": 'import sys, json\n\ndef main():\n    try:\n        json.load(sys.stdin)\n    except Exception as e:\n'
+                        '        print(json.dumps({"systemMessage": f"x error: {e}"}))\n\nif __name__ == "__main__":\n    main()\n    sys.exit(0)\n',
 }
 for n in ("home_swallow.py", "envdir_swallow.py", "managed_swallow.py", "dropin_swallow.py"):
     files[n] = files["old_swallow.py"]
@@ -68,6 +71,7 @@ settings = {"env": {"CLAUDE_CONTEXT_WINDOW": "1000000", "HOOKS_DIR": H}, "enable
         {"type": "command", "command": f"{PY} {H}/pass_continue.py"},
         {"type": "command", "command": f"{PY} {H}/mixed_exit.py"},
         {"type": "command", "command": f"{PY} {H}/return_one.py"},
+        {"type": "command", "command": f"{PY} {H}/reported_hook.py"},
         {"type": "command", "command": f"bash {H}/twice.sh one"},
         {"type": "command", "command": f"{PY} $HOME/claude/hooks/home_swallow.py"},
         {"type": "command", "command": f'{PY} "${{HOOKS_DIR}}/envdir_swallow.py"'},
@@ -155,6 +159,9 @@ for n, body in (("fm", "---\nname: fm\nhooks:\n  Stop:\n    - hooks: []\n---\n")
     "type": "hook_non_blocking_error", "hookName": "SubagentStop", "exitCode": 1, "stderr": "sub boom", "command": "sub_hook.py"}}) + "\n",
     encoding="utf-8")
 
+(home / "projects" / "p" / "m.jsonl").write_text(json.dumps({"type": "attachment", "attachment": {
+    "type": "hook_system_message", "content": "x error", "hookName": "Stop", "hookEvent": "Stop"}}) + "\n", encoding="utf-8")
+
 p = subprocess.run([sys.executable, "-X", "utf8", str(DOCTOR), "--claude-home", str(home), "--projects-root", str(proot), "--managed-dir", str(managed)],
                    capture_output=True, text=True, encoding="utf-8",
                    env={**os.environ, "HOME": str(tmp), "USERPROFILE": str(tmp), "CLAUDE_PROJECT_DIR": str(tmp)})  # ~ = tmp (Windows Python reads USERPROFILE)
@@ -206,6 +213,8 @@ CASES = [
     ("D2 'except: pass' followed by more work is still HIGH", any("HIGH D2 pass_continue.py" in l for l in lines)),
     ("D2 a handler returning a helper's exit code is MED (mixed), not HIGH", any("MED  D2 mixed_exit.py" in l for l in lines) and not any("HIGH D2 mixed_exit.py" in l for l in lines)),
     ("D2 a main() handler that returns 1 is not a swallow", not any(" D2 return_one.py" in l for l in lines)),
+    ("D2 a handler reporting through systemMessage is MED (reported), not HIGH", any("MED  D2 reported_hook.py" in l for l in lines) and not any("HIGH D2 reported_hook.py" in l for l in lines)),
+    ("D3 hook_system_message records are counted by event", any(l.startswith("- hook_system_message") and "(Stop 1)" in l for l in out.splitlines())),
     ("D3 a PreCompact death in /compact's output is counted", any(" D3 PreCompact compact_hook.py" in l for l in lines) and not any("D3 PreCompact x.py" in l for l in lines)
      and "compact boom</local-command-stdout>" not in out),
     ("D3 a death in a subagent transcript is counted", any(" D3 SubagentStop sub_hook.py" in l for l in lines)),
