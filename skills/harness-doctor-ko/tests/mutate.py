@@ -43,6 +43,12 @@ MUTANTS = {
     "0 아닌 상수 return 을 삼킴으로": ('if top and isinstance(n, ast.Return) and isinstance(n.value, ast.Constant)', "if False"),
     "reported 모양 끔": ('            return "reported"\n', '            return "swallow"\n'),
     "hook_system_message 안 셈": ('sysmsg[a.get("hookEvent") or a.get("hookName") or "?"] += 1', "pass"),
+    "블록 스칼라 허용": ('if v[:1] in "|>{[&*!%@":', "if False:"),
+    "agent Stop 을 그대로 둠": ('if kind == "agent" and "Stop" in events:', "if False:"),
+    "frontmatter hook 에 plugin 변수 안 줌": ('{"origin": f"{kind} {name}", "plugin_vars": pvars}', '{"origin": f"{kind} {name}"}'),
+    "frontmatter hook 등록 안 함": ("add_hooks(hooks, scope, events,", "None and add_hooks(hooks, scope, events,"),
+    "작은따옴표 안 벗김": ('return m.group(1).replace("\'\'", "\'")', "return v"),
+    "값 속 주석 안 지움": ('v = re.split(r"\\s#", v, 1)[0].rstrip()', "v = v"),
 }
 bad = 0
 for label, (a, b) in MUTANTS.items():

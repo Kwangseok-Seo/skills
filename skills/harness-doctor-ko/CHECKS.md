@@ -8,7 +8,7 @@ python -X utf8 scripts/harness_doctor.py [--claude-home DIR] [--projects-root DI
 
 | 점검 | 보는 것 | 출처 |
 |---|---|---|
-| D0 | **분석하지 않은** hook (명령에서 스크립트를 못 찾았거나, 경로에 풀 수 없는 변수가 있다 — 예: 전역 hook 의 `$CLAUDE_PROJECT_DIR`), 그리고 스킬 · agent frontmatter 에 선언된 hook | 변이 검사에서 진단기 자신이 따옴표 경로의 hook 을 조용히 건너뛰고 있었다 |
+| D0 | **분석하지 않은** hook (명령에서 스크립트를 못 찾았거나, 경로에 풀 수 없는 변수가 있다 — 예: 전역 hook 의 `$CLAUDE_PROJECT_DIR`), 그리고 진단기가 읽지 못하는 YAML 로 쓴 frontmatter hook | 변이 검사에서 진단기 자신이 따옴표 경로의 hook 을 조용히 건너뛰고 있었다 |
 | D1 | 실행 파일 · 스크립트 존재. 경로는 셸처럼 푼다: `~`, 환경과 settings `env` 의 `$VAR` / `${VAR}`, 프로젝트 hook 의 `$CLAUDE_PROJECT_DIR` 는 그 프로젝트 폴더 | 실험: 실행 파일이 없으면 호출마다 exit 127 |
 | D2 | 넓은 `except` 가 exit 0 으로 삼키나 (최상위 HIGH / 내부 MED). reconfigure 와 stderr 쓰기만 감싼 try 는 제외. **stdout 쓰기는 본업이라 제외하지 않음**. 최상위 모양 셋은 HIGH 대신 MED: `reported`(handler 가 `systemMessage` 를 출력), `mixed`(`return block()` 처럼 계산된 종료 코드를 돌려줌), `continue`(try 뒤에 main() 이 계속 일하고, handler 가 `pass` 만이 아님). 0 아닌 상수를 돌려주는 main() handler 는 삼킴이 아니다 | 전역 hook 8개가 모두 삼키고 있었다. 프로젝트 hook 하나는 자기 stdout 쓰기를 삼켰다 |
 | D3 | transcript 의 `hook_non_blocking_error` (모델에겐 안 보이는 사망 기록) | 실험: `exit 1` · 실행 파일 없음 둘 다 기록된다 — 단 hook 이 먼저 exit 0 으로 끝나지 않을 때만 |
@@ -34,10 +34,10 @@ python -X utf8 scripts/harness_doctor.py [--claude-home DIR] [--projects-root DI
 | managed settings | 읽음 | 시스템 폴더(`C:/Program Files/ClaudeCode`, `/Library/Application Support/ClaudeCode`, `/etc/claude-code`; `--managed-dir` 로 바꿈)의 `managed-settings.json` 과 `managed-settings.d/*.json`. 그 `env` 는 모든 hook 에 적용 |
 | 전역 · 프로젝트 settings | 읽음 | `settings.json` 과 `settings.local.json` |
 | plugin | 켜진 것 | `installed_plugins.json` 에서 목록을 얻는다. `enabledPlugins`(사용자 settings, 그다음 managed)로, 언급이 없으면 manifest 의 `defaultEnabled`(기본 true)로 켜짐을 정한다. hook 은 `hooks/hooks.json` 과 `plugin.json` 의 `hooks`(경로, 인라인 맵, 둘 다)에서, `${CLAUDE_PLUGIN_ROOT}` 는 풀어서 읽는다. hook 이 있는데 꺼진 plugin 은 이름만 출력 |
-| 스킬 · agent frontmatter 의 `hooks:` | 찾기만, 분석 안 함 | 사용자·프로젝트·켜진 plugin 의 스킬, 사용자·프로젝트 agent. D0 INFO 로 보고 |
+| 스킬 · agent frontmatter 의 `hooks:` | 읽음 | 사용자·프로젝트·켜진 plugin 의 스킬, 사용자·프로젝트 agent. 내장 YAML 부분집합(블록 맵·목록, 따옴표 없는 값과 따옴표 값, 주석)으로 읽는다. 그 밖(`|` `>` 블록, `{}` `[]` 인라인, anchor)은 추측하지 않고 D0. agent 의 `Stop` 은 `SubagentStop` 으로 등록. 라벨에 출처를 붙인다: `[global · skill fm]` |
 | registry / plist / 서버 managed 정책, `--settings`, `--plugin-dir`, 프로젝트별 `enabledPlugins` | 안 읽음 | 실행할 때 이 목록을 출력한다 |
 
-공식 marketplace 의 실제 plugin 4개(hook 21개)로 확인했다: 모두 파싱됐고, 꺼진 하나는 이름만 나왔고, 스킬 frontmatter 의 hook 을 찾았다.
+공식 marketplace 의 실제 plugin 4개(hook 22개)로 확인했다: 모두 파싱됐고, 꺼진 하나는 이름만 나왔고, 스킬 frontmatter 의 hook 을 분석했다. YAML 부분집합은 PyYAML 이 설치돼 있으면 시험에서 그것과 대조한다.
 
 ## 어느 이벤트가 hook 의 죽음을 기록하나
 
@@ -73,8 +73,8 @@ python -X utf8 scripts/harness_doctor.py [--claude-home DIR] [--projects-root DI
 
 ## 시험
 
-- `tests/test_doctor.py` 45/45: 위 결함 모양의 fixture 를 잡고, 고친 모양은 안 잡는다
-- `tests/mutate.py` 36/36: 점검 로직을 하나씩 망가뜨리면 시험이 실패한다. 변이 검사가 진단기의 구멍 2개(따옴표 경로를 조용히 건너뜀, `sys.exit(2)` 미검증)를 찾았다
+- `tests/test_doctor.py` 49/49: 위 결함 모양의 fixture 를 잡고, 고친 모양은 안 잡는다
+- `tests/mutate.py` 42/42: 점검 로직을 하나씩 망가뜨리면 시험이 실패한다. 변이 검사가 진단기의 구멍 2개(따옴표 경로를 조용히 건너뜀, `sys.exit(2)` 미검증)를 찾았다
 
 ## 한계
 
