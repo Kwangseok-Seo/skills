@@ -10,7 +10,7 @@ python -X utf8 scripts/harness_doctor.py [--claude-home DIR] [--projects-root DI
 |---|---|---|
 | D0 | **분석하지 않은** hook (명령에서 스크립트를 못 찾았거나, 경로에 풀 수 없는 변수가 있다 — 예: 전역 hook 의 `$CLAUDE_PROJECT_DIR`), 그리고 스킬 · agent frontmatter 에 선언된 hook | 변이 검사에서 진단기 자신이 따옴표 경로의 hook 을 조용히 건너뛰고 있었다 |
 | D1 | 실행 파일 · 스크립트 존재. 경로는 셸처럼 푼다: `~`, 환경과 settings `env` 의 `$VAR` / `${VAR}`, 프로젝트 hook 의 `$CLAUDE_PROJECT_DIR` 는 그 프로젝트 폴더 | 실험: 실행 파일이 없으면 호출마다 exit 127 |
-| D2 | 넓은 `except` 가 exit 0 으로 삼키나 (최상위 HIGH / 내부 MED). reconfigure 와 stderr 쓰기만 감싼 try 는 제외. **stdout 쓰기는 본업이라 제외하지 않음** | 전역 hook 8개가 모두 삼키고 있었다. 프로젝트 hook 하나는 자기 stdout 쓰기를 삼켰다 |
+| D2 | 넓은 `except` 가 exit 0 으로 삼키나 (최상위 HIGH / 내부 MED). reconfigure 와 stderr 쓰기만 감싼 try 는 제외. **stdout 쓰기는 본업이라 제외하지 않음**. 최상위 모양 둘은 HIGH 대신 MED: `mixed`(`return block()` 처럼 계산된 종료 코드를 돌려줌), `continue`(try 뒤에 main() 이 계속 일하고, handler 가 `pass` 만이 아님). 0 아닌 상수를 돌려주는 main() handler 는 삼킴이 아니다 | 전역 hook 8개가 모두 삼키고 있었다. 프로젝트 hook 하나는 자기 stdout 쓰기를 삼켰다 |
 | D3 | transcript 의 `hook_non_blocking_error` (모델에겐 안 보이는 사망 기록) | 실험: `exit 1` · 실행 파일 없음 둘 다 기록된다 — 단 hook 이 먼저 exit 0 으로 끝나지 않을 때만 |
 | D4 | deny JSON 과 exit 2 혼용 · 차단 hook 에 TAG 가 없음 | 차단 hook 하나만 exit 2 를 쓰고 나머지는 deny JSON 이었다 |
 | D5 | 다른 .py 가 hook 의 태그 또는 문장 조각(공백 포함 12자 이상)을 복제 | hook 을 문구로 세던 계기판. 첫 실행에서 식별자 한 단어가 36건 소음을 내서 뺐다 |
@@ -60,15 +60,15 @@ python -X utf8 scripts/harness_doctor.py [--claude-home DIR] [--projects-root DI
 
 ## 시험
 
-- `tests/test_doctor.py` 39/39: 위 결함 모양의 fixture 를 잡고, 고친 모양은 안 잡는다
-- `tests/mutate.py` 30/30: 점검 로직을 하나씩 망가뜨리면 시험이 실패한다. 변이 검사가 진단기의 구멍 2개(따옴표 경로를 조용히 건너뜀, `sys.exit(2)` 미검증)를 찾았다
+- `tests/test_doctor.py` 43/43: 위 결함 모양의 fixture 를 잡고, 고친 모양은 안 잡는다
+- `tests/mutate.py` 34/34: 점검 로직을 하나씩 망가뜨리면 시험이 실패한다. 변이 검사가 진단기의 구멍 2개(따옴표 경로를 조용히 건너뜀, `sys.exit(2)` 미검증)를 찾았다
 
 ## 한계
 
 - Python hook 만 정적 분석한다. `.ps1` · `.sh` 는 `$CLAUDE_*` 만 읽는다(등록처가 몇 곳이든 스크립트당 한 번). 이들과 외부 바이너리는 D0/D2 INFO 로 넘긴다
 - `KNOWN_ENV` 는 hooks · plugins reference 에 있는 변수 7개와 `CLAUDE_PLUGIN_OPTION_` 접두사다. 문서에 새로 생기면 D6 이 오탐한다(판단 표시)
 - settings 의 `env` 블록은 그 범위의 hook 에 적용한다: 전역 settings 는 모든 hook, 프로젝트 settings 는 그 프로젝트 hook. 여러 곳에 등록된 스크립트는 그 모든 곳이 정의한 변수만 면제한다
-- D2 HIGH 가 과하게 매기는 최상위 handler 모양이 둘 있다: 실패를 기록하고 계속 일하는 것(예: `except Exception: payload, parsed = raw[:N], False` 뒤에 기록을 쓴다), 그리고 fail-closed 가지가 `sys.exit(2)` 리터럴이 아니라 helper 의 반환값으로 exit 2 를 내는 혼합형. HIGH 에 손대기 전에 handler 를 읽는다
+- D2 `continue` 는 handler 가 무엇이 실패했는지 남기는지 모르고, `mixed` 는 어느 가지가 exit 0 인지 모른다 — 둘 다 판단. `systemMessage` JSON 으로 알리는 handler 는 여전히 HIGH 다 — exit 0 에서 그 메시지가 사용자에게 보이는지는 재지 않았다
 - D3 은 SessionEnd · InstructionsLoaded · MessageDisplay · CwdChanged 의 죽음을 못 보고, 19개 이벤트는 재지 못했다 — 위 표. 그 이벤트들에선 hook 이 직접 쓰는 로그 파일이 유일한 통로다
 - D5 는 문자열 리터럴만 본다. 정규식이나 조립된 문구는 못 잡는다
 - 경고 전달률, 문턱과 rule 대조, 조항 원장은 판단 단계라 여기 없다 — SKILL.md 에 있다

@@ -10,7 +10,7 @@ Survey-type: always exits 0. Every finding carries a severity, and `judge` when 
 |---|---|---|
 | D0 | hooks it **could not analyze** (no script path in the command, or a path variable it cannot resolve — e.g. `$CLAUDE_PROJECT_DIR` in a global hook), and hooks declared in skill · agent frontmatter | a mutation test found the checker itself silently skipping a hook with a quoted path |
 | D1 | interpreter · script exists. Paths are expanded as the shell does: `~`, `$VAR` / `${VAR}` from the environment and the settings `env`, and `$CLAUDE_PROJECT_DIR` as the project a project hook belongs to | an experiment: a missing interpreter exits 127 on every call |
-| D2 | a broad `except` that swallows with exit 0 (top level HIGH / inner MED). A try wrapping only reconfigure or a stderr write is excluded. **A stdout write is the hook's real work and is not excluded** | eight global hooks that all swallowed; a project hook that swallowed its own stdout write |
+| D2 | a broad `except` that swallows with exit 0 (top level HIGH / inner MED). A try wrapping only reconfigure or a stderr write is excluded. **A stdout write is the hook's real work and is not excluded**. Two top-level shapes are MED instead of HIGH: `mixed` (a `return` hands back a computed exit code, e.g. `return block()`) and `continue` (main() keeps working after the try, and the handler does more than `pass`). A main() handler that returns a nonzero constant is not a swallow | eight global hooks that all swallowed; a project hook that swallowed its own stdout write |
 | D3 | `hook_non_blocking_error` in transcripts (death records the model never sees) | an experiment: `exit 1` and a missing interpreter are both recorded — but only if the hook does not exit 0 first |
 | D4 | deny JSON mixed with exit 2 · a blocking hook with no TAG | one blocking hook used exit 2 while the rest used deny JSON |
 | D5 | another .py copying a hook's tag, or a sentence fragment of its wording (contains a space, 12+ characters) | a dashboard counting a hook by its wording; single identifiers were dropped after the first run produced 36 noisy hits |
@@ -60,15 +60,15 @@ The doctor holds the sets as `DEATH_RECORDED` / `DEATH_UNRECORDED`. Every hook o
 
 ## Tests
 
-- `tests/test_doctor.py` 39/39: catches fixtures shaped like the defects above, not the fixed shapes
-- `tests/mutate.py` 30/30: breaking each piece of check logic fails the tests. Mutation found two holes in the checker (it silently skipped quoted paths; `sys.exit(2)` was untested)
+- `tests/test_doctor.py` 43/43: catches fixtures shaped like the defects above, not the fixed shapes
+- `tests/mutate.py` 34/34: breaking each piece of check logic fails the tests. Mutation found two holes in the checker (it silently skipped quoted paths; `sys.exit(2)` was untested)
 
 ## Limits
 
 - Only Python hooks are analyzed statically. `.ps1` · `.sh` are read only for `$CLAUDE_*` (once per script, however many places register it); they and external binaries are passed on as D0/D2 INFO
 - `KNOWN_ENV` holds the 7 variables in the hooks and plugins reference, plus the `CLAUDE_PLUGIN_OPTION_` prefix. If the docs add one, D6 raises a false hit (marked `judge`)
 - A settings file's `env` block counts for the hooks of its own scope: the global one for every hook, a project's for that project's hooks. A script registered in several places is exempt only from the variables every one of those places defines
-- D2 HIGH overstates two shapes of top-level handler: one that records the failure and keeps working (e.g. `except Exception: payload, parsed = raw[:N], False`, then the record is written), and a mixed one whose fail-closed branch returns a helper's exit 2 instead of a literal `sys.exit(2)`. Read the handler before acting on the HIGH
+- D2 `continue` cannot tell whether the handler records what failed, and `mixed` cannot tell which branches exit 0 — both are `judge`. A handler that reports through a `systemMessage` JSON line is still HIGH; whether the user sees that message on exit 0 has not been measured
 - D3 cannot see deaths on SessionEnd, InstructionsLoaded, MessageDisplay or CwdChanged, and 19 events could not be measured — see the table above. On those events the hook's own log file is the only channel
 - D5 sees string literals only. It misses regexes and assembled wording
 - Relay rates, threshold-vs-rule checks and the clause ledger are judgment steps, not here — they are in SKILL.md

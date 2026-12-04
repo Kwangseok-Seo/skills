@@ -7,7 +7,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 s = (HERE.parent / "scripts" / "harness_doctor.py").read_text(encoding="utf-8")
 MUTANTS = {
-    "최상위 삼킴을 못 봄":           ('    if top:\n        return "swallow"\n', '    if top:\n        return "other"\n'),
+    "최상위 삼킴을 못 봄":           ('            return "continue"\n        return "swallow"\n', '            return "continue"\n        return "other"\n'),
     "보조 try 제외 끔":             ("if not isinstance(tr, ast.Try) or _aux_only(tr.body):", "if not isinstance(tr, ast.Try):"),
     "문장 조각 필터 끔 (식별자도 복제로)": ('return len(s.strip()) >= 12 and " " in s.strip()', "return len(s.strip()) >= 10"),
     "stdout 쓰기도 보조로 봄 (옛 규칙)": ('(f.attr in ("write", "flush") and "stderr" in target)', '(f.attr in ("write", "flush") and "std" in target)'),
@@ -37,6 +37,10 @@ MUTANTS = {
     "'hooks:' 를 파일 전체에서 찾음": ('re.search(r"^hooks:", m.group(1), re.M)', 're.search(r"^hooks:", txt, re.M)'),
     "compact 출력 속 죽음 안 읽음": ('if isinstance(c, str) and "<local-command-stdout>" in c:', "if False:"),
     "subagent transcript 안 읽음": ('.rglob("*.jsonl")', '.glob("*/*.jsonl")'),
+    "mixed 모양 끔": ('            return "mixed"\n', '            return "swallow"\n'),
+    "continue 모양 끔": ('            return "continue"\n', '            return "swallow"\n'),
+    "pass 만 있는 handler 도 continue 로": (' and not all(isinstance(st, ast.Pass) for st in h.body)', ""),
+    "0 아닌 상수 return 을 삼킴으로": ('if top and isinstance(n, ast.Return) and isinstance(n.value, ast.Constant)', "if False"),
 }
 bad = 0
 for label, (a, b) in MUTANTS.items():

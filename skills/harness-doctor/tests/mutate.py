@@ -7,7 +7,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 s = (HERE.parent / "scripts" / "harness_doctor.py").read_text(encoding="utf-8")
 MUTANTS = {
-    "top-level swallow not seen":            ('    if top:\n        return "swallow"\n', '    if top:\n        return "other"\n'),
+    "top-level swallow not seen":            ('            return "continue"\n        return "swallow"\n', '            return "continue"\n        return "other"\n'),
     "auxiliary-try exclusion off":           ("if not isinstance(tr, ast.Try) or _aux_only(tr.body):", "if not isinstance(tr, ast.Try):"),
     "sentence-fragment filter off":          ('return len(s.strip()) >= 12 and " " in s.strip()', "return len(s.strip()) >= 10"),
     "stdout writes treated as aux (old rule)": ('(f.attr in ("write", "flush") and "stderr" in target)', '(f.attr in ("write", "flush") and "std" in target)'),
@@ -37,6 +37,10 @@ MUTANTS = {
     "'hooks:' searched in the whole file": ('re.search(r"^hooks:", m.group(1), re.M)', 're.search(r"^hooks:", txt, re.M)'),
     "compact-output deaths not read": ('if isinstance(c, str) and "<local-command-stdout>" in c:', "if False:"),
     "subagent transcripts not read": ('.rglob("*.jsonl")', '.glob("*/*.jsonl")'),
+    "mixed shape off": ('            return "mixed"\n', '            return "swallow"\n'),
+    "continue shape off": ('            return "continue"\n', '            return "swallow"\n'),
+    "pass-only handler counted as continue": (' and not all(isinstance(st, ast.Pass) for st in h.body)', ""),
+    "return of a nonzero constant read as swallow": ('if top and isinstance(n, ast.Return) and isinstance(n.value, ast.Constant)', "if False"),
 }
 bad = 0
 for label, (a, b) in MUTANTS.items():
