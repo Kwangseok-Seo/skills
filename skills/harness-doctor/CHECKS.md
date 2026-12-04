@@ -8,7 +8,7 @@ Survey-type: always exits 0. Every finding carries a severity, and `judge` when 
 
 | Check | Looks at | Where it came from |
 |---|---|---|
-| D0 | hooks it **could not analyze** (no script path in the command, or a path variable it cannot resolve — e.g. `$CLAUDE_PROJECT_DIR` in a global hook), and hooks declared in skill · agent frontmatter | a mutation test found the checker itself silently skipping a hook with a quoted path |
+| D0 | hooks it **could not analyze** (no script path in the command, or a path variable it cannot resolve — e.g. `$CLAUDE_PROJECT_DIR` in a global hook), and frontmatter hooks written in YAML the doctor does not read | a mutation test found the checker itself silently skipping a hook with a quoted path |
 | D1 | interpreter · script exists. Paths are expanded as the shell does: `~`, `$VAR` / `${VAR}` from the environment and the settings `env`, and `$CLAUDE_PROJECT_DIR` as the project a project hook belongs to | an experiment: a missing interpreter exits 127 on every call |
 | D2 | a broad `except` that swallows with exit 0 (top level HIGH / inner MED). A try wrapping only reconfigure or a stderr write is excluded. **A stdout write is the hook's real work and is not excluded**. Three top-level shapes are MED instead of HIGH: `reported` (the handler prints a `systemMessage`), `mixed` (a `return` hands back a computed exit code, e.g. `return block()`) and `continue` (main() keeps working after the try, and the handler does more than `pass`). A main() handler that returns a nonzero constant is not a swallow | eight global hooks that all swallowed; a project hook that swallowed its own stdout write |
 | D3 | `hook_non_blocking_error` in transcripts (death records the model never sees) | an experiment: `exit 1` and a missing interpreter are both recorded — but only if the hook does not exit 0 first |
@@ -34,10 +34,10 @@ Survey-type: always exits 0. Every finding carries a severity, and `judge` when 
 | managed settings | yes | `managed-settings.json` and `managed-settings.d/*.json` in the system folder (`C:/Program Files/ClaudeCode`, `/Library/Application Support/ClaudeCode`, `/etc/claude-code`; override with `--managed-dir`). Its `env` counts for every hook |
 | global · project settings | yes | `settings.json` and `settings.local.json` |
 | plugins | enabled ones | `installed_plugins.json` lists them. A plugin is on per `enabledPlugins` (user settings, then managed), otherwise per its manifest's `defaultEnabled` (true). Hooks come from `hooks/hooks.json` and `plugin.json`'s `hooks` (path, inline map, or both); `${CLAUDE_PLUGIN_ROOT}` is resolved. Disabled plugins with hooks are only named |
-| skill · agent frontmatter `hooks:` | found, not analyzed | user, project and enabled plugins' skills; user and project agents. Reported as D0 INFO |
+| skill · agent frontmatter `hooks:` | yes | user, project and enabled plugins' skills; user and project agents. Read with a built-in YAML subset (block maps and lists, plain and quoted scalars, comments). Anything else (`|` `>` blocks, `{}` `[]` flow, anchors) is D0, never guessed. An agent's `Stop` is registered as `SubagentStop`. The label names the source: `[global · skill fm]` |
 | registry / plist / server-managed policy, `--settings`, `--plugin-dir`, project-level `enabledPlugins` | no | the run prints this list |
 
-Checked against four real plugins from the official marketplace (21 hooks): all parsed, a disabled one named, a skill's frontmatter hooks found.
+Checked against four real plugins from the official marketplace (22 hooks): all parsed, a disabled one named, a skill's frontmatter hook analyzed. The YAML subset is checked against PyYAML in the tests when PyYAML is installed.
 
 ## Which events record a hook's death
 
@@ -73,8 +73,8 @@ So a handler that reports through `systemMessage` leaves a record. D2 rates it M
 
 ## Tests
 
-- `tests/test_doctor.py` 45/45: catches fixtures shaped like the defects above, not the fixed shapes
-- `tests/mutate.py` 36/36: breaking each piece of check logic fails the tests. Mutation found two holes in the checker (it silently skipped quoted paths; `sys.exit(2)` was untested)
+- `tests/test_doctor.py` 49/49: catches fixtures shaped like the defects above, not the fixed shapes
+- `tests/mutate.py` 42/42: breaking each piece of check logic fails the tests. Mutation found two holes in the checker (it silently skipped quoted paths; `sys.exit(2)` was untested)
 
 ## Limits
 

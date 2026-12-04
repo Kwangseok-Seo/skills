@@ -43,6 +43,12 @@ MUTANTS = {
     "return of a nonzero constant read as swallow": ('if top and isinstance(n, ast.Return) and isinstance(n.value, ast.Constant)', "if False"),
     "reported shape off": ('            return "reported"\n', '            return "swallow"\n'),
     "hook_system_message not counted": ('sysmsg[a.get("hookEvent") or a.get("hookName") or "?"] += 1', "pass"),
+    "block scalar accepted": ('if v[:1] in "|>{[&*!%@":', "if False:"),
+    "agent Stop kept as Stop": ('if kind == "agent" and "Stop" in events:', "if False:"),
+    "plugin vars not given to frontmatter hooks": ('{"origin": f"{kind} {name}", "plugin_vars": pvars}', '{"origin": f"{kind} {name}"}'),
+    "frontmatter hooks not added": ("add_hooks(hooks, scope, events,", "None and add_hooks(hooks, scope, events,"),
+    "single quotes kept": ('return m.group(1).replace("\'\'", "\'")', "return v"),
+    "comment kept in a value": ('v = re.split(r"\\s#", v, 1)[0].rstrip()', "v = v"),
 }
 bad = 0
 for label, (a, b) in MUTANTS.items():

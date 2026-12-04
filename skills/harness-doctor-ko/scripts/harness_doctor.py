@@ -91,6 +91,94 @@ def plugin_hook_maps(root: Path, manifest: dict):
     return [m for m in maps if isinstance(m, dict)]
 
 
+# ── frontmatter hook: YAML 부분집합 ─────────────────────────────────────────────
+# 블록 맵, 블록 목록, 따옴표 없는 값과 따옴표 값, 주석 — hook 선언이 쓰는 만큼. 그 밖(| > 블록, {} [] 인라인,
+# anchor, tag)은 ValueError 를 내고 '읽지 못함' 으로 보고한다 — 추측하지 않는다.
+def _yaml_scalar(v: str):
+    v = v.strip()
+    if v[:1] == '"':
+        val, end = json.JSONDecoder().raw_decode(v)   # YAML double quotes read as JSON strings; anything else raises
+        if v[end:].strip()[:1] not in ("", "#"):
+            raise ValueError(f"text after a quoted value: {v[:20]}")
+        return val
+    if v[:1] == "'":
+        m = re.fullmatch(r"'((?:[^']|'')*)'\s*(#.*)?", v)
+        if not m:
+            raise ValueError(f"unterminated quote: {v[:20]}")
+        return m.group(1).replace("''", "'")
+    if v[:1] in "|>{[&*!%@":
+        raise ValueError(f"unsupported YAML: {v[:20]}")
+    v = re.split(r"\s#", v, 1)[0].rstrip()
+    if re.fullmatch(r"-?\d+", v):
+        return int(v)
+    if re.fullmatch(r"-?\d+\.\d+", v):
+        return float(v)
+    return {"true": True, "false": False, "null": None, "~": None}.get(v, v)
+
+
+def _yaml_node(lines, i, ind):
+    is_item = lambda t: t == "-" or t.startswith("- ")
+    if is_item(lines[i][1]):
+        seq = []
+        while i < len(lines) and lines[i][0] == ind and is_item(lines[i][1]):
+            rest = lines[i][1][1:].lstrip()
+            if not rest:
+                if i + 1 >= len(lines) or lines[i + 1][0] <= ind:
+                    raise ValueError("empty list item")
+                v, i = _yaml_node(lines, i + 1, lines[i + 1][0])
+            elif re.match(r"[A-Za-z_][\w.-]*:(\s|$)", rest):
+                lines[i] = (ind + len(lines[i][1]) - len(rest), rest)   # the item's keys sit after '- '
+                v, i = _yaml_node(lines, i, lines[i][0])
+            else:
+                v, i = _yaml_scalar(rest), i + 1
+            seq.append(v)
+        if i < len(lines) and lines[i][0] > ind:
+            raise ValueError(f"bad indentation: {lines[i][1][:20]}")
+        return seq, i
+    node = {}
+    while i < len(lines) and lines[i][0] == ind:
+        text = lines[i][1]
+        if not re.match(r"[A-Za-z_][\w.-]*:(\s|$)", text):
+            raise ValueError(f"not a key: {text[:20]}")
+        k, _, v = text.partition(":")
+        i += 1
+        if v.strip():
+            node[k] = _yaml_scalar(v)
+        elif i < len(lines) and (lines[i][0] > ind or (lines[i][0] == ind and is_item(lines[i][1]))):
+            node[k], i = _yaml_node(lines, i, lines[i][0])
+        else:
+            node[k] = None
+    if i < len(lines) and lines[i][0] > ind:
+        raise ValueError(f"bad indentation: {lines[i][1][:20]}")
+    return node, i
+
+
+def parse_hooks_yaml(fm: str) -> dict:
+    """frontmatter 의 최상위 `hooks:` 키 아래 이벤트 맵."""
+    lines, inside = [], False
+    for raw in fm.splitlines():
+        if not inside:
+            if re.fullmatch(r"hooks:\s*(#.*)?", raw):
+                inside = True
+            elif raw.startswith("hooks:"):
+                raise ValueError(f"inline hooks value: {raw[:30]}")
+            continue
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        if not raw[0].isspace() and not raw.startswith("-"):
+            break
+        lead = raw[:len(raw) - len(raw.lstrip())]
+        if "\t" in lead:
+            raise ValueError("tab indentation")
+        lines.append((len(lead), raw.strip()))
+    if not lines:
+        raise ValueError("no hooks block")
+    node, i = _yaml_node(lines, 0, lines[0][0])
+    if i != len(lines) or not isinstance(node, dict):
+        raise ValueError("not an event map")
+    return node
+
+
 def load_hooks(claude_home: Path, projects_root: Path | None, managed: Path):
     files = [("managed", managed / "managed-settings.json")]
     files += [("managed", f) for f in sorted((managed / "managed-settings.d").glob("*.json")) if not f.name.startswith(".")]
@@ -138,7 +226,19 @@ def load_hooks(claude_home: Path, projects_root: Path | None, managed: Path):
 
             for m in maps:
                 add_hooks(hooks, scope, m, {"plugin_vars": pvars})
-            skill_dirs.append((scope, root / "skills"))
+            skill_dirs.append((scope, root / "skills", pvars))
+    # 스킬·agent frontmatter 의 hook 을 파싱한다 — agent 의 Stop 은 SubagentStop 으로 돈다 (sub-agents 문서)
+    unparsed = []
+    for scope, f, fm, pvars in frontmatter_hooks(claude_home, projects_root, skill_dirs):
+        kind, name = ("skill", f.parent.name) if f.name == "SKILL.md" else ("agent", f.stem)
+        try:
+            events = parse_hooks_yaml(fm)
+        except ValueError as e:
+            unparsed.append((scope, f"{kind} {name}", f, str(e)))
+            continue
+        if kind == "agent" and "Stop" in events:
+            events["SubagentStop"] = (events.get("SubagentStop") or []) + (events.pop("Stop") or [])
+        add_hooks(hooks, scope, events, {"origin": f"{kind} {name}", "plugin_vars": pvars})
     for h in hooks:
         # managed env 는 모든 hook 에 닿고 나머지보다 우선한다
         env = scope_env["global"] | scope_env[h["scope"]] | scope_env["managed"]
@@ -147,25 +247,25 @@ def load_hooks(claude_home: Path, projects_root: Path | None, managed: Path):
         h["vars"] = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"} | {k: str(v) for k, v in env.items()} | h.pop("plugin_vars", {})
         if h["scope"] in roots:
             h["vars"]["CLAUDE_PROJECT_DIR"] = str(roots[h["scope"]])
-    return hooks, off, skill_dirs
+    return hooks, off, unparsed
 
 
 def frontmatter_hooks(claude_home: Path, projects_root: Path | None, plugin_skill_dirs):
     """frontmatter 에 hook 을 선언한 스킬·agent (사용자, 프로젝트, 켜진 plugin 의 스킬 — plugin agent 는 hook 을 무시한다)."""
-    cands = [("global", f) for f in sorted(claude_home.glob("skills/*/SKILL.md")) + sorted(claude_home.glob("agents/**/*.md"))]
+    cands = [("global", f, {}) for f in sorted(claude_home.glob("skills/*/SKILL.md")) + sorted(claude_home.glob("agents/**/*.md"))]
     for p in sorted(projects_root.iterdir()) if projects_root else []:
-        cands += [(p.name, f) for f in sorted(p.glob(".claude/skills/*/SKILL.md")) + sorted(p.glob(".claude/agents/**/*.md"))]
-    for scope, d in plugin_skill_dirs:
-        cands += [(scope, f) for f in sorted(d.glob("*/SKILL.md"))]
+        cands += [(p.name, f, {}) for f in sorted(p.glob(".claude/skills/*/SKILL.md")) + sorted(p.glob(".claude/agents/**/*.md"))]
+    for scope, d, pvars in plugin_skill_dirs:
+        cands += [(scope, f, pvars) for f in sorted(d.glob("*/SKILL.md"))]
     out = []
-    for scope, f in cands:
+    for scope, f, pvars in cands:
         try:
             txt = f.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         m = re.match(r"---\r?\n(.*?)\r?\n---", txt, re.S)
         if m and re.search(r"^hooks:", m.group(1), re.M):
-            out.append((scope, f))
+            out.append((scope, f, m.group(1), pvars))
     return out
 
 
@@ -445,18 +545,18 @@ def main():
     home = Path(a.claude_home)
     proot = Path(a.projects_root) if a.projects_root else None
 
-    hooks, plugins_off, plugin_skills = load_hooks(home, proot, Path(a.managed_dir))
+    hooks, plugins_off, fm_unparsed = load_hooks(home, proot, Path(a.managed_dir))
     print(f"# harness doctor\nclaude-home={home}  projects-root={proot}\n\n## hook {len(hooks)}개")
     print("- 읽음: managed-settings.json + managed-settings.d, 전역·프로젝트 settings, 켜진 plugin 의 hook · 안 읽음: registry / plist / 서버 managed 정책, --settings, --plugin-dir, 프로젝트별 enabledPlugins")
     if plugins_off:
         print(f"- hook 이 있지만 꺼진 plugin (분석 안 함): {', '.join(plugins_off)}")
-    for scope, f in frontmatter_hooks(home, proot, plugin_skills):
-        find("D0", "INFO", f"[{scope}] {f.parent.name if f.name == 'SKILL.md' else f.stem}", f"{f} 가 frontmatter 에 hook 을 선언한다 — 스킬은 처음 쓴 뒤 세션 끝까지, agent 는 도는 동안 산다. 분석하지 않았다 · 판단")
+    for scope, origin, f, why in fm_unparsed:
+        find("D0", "INFO", f"[{scope} · {origin}]", f"{f}: frontmatter 의 hook 을 읽지 못했다 ({why}) — 진단기는 YAML 부분집합(블록 맵·목록, 따옴표 없는 값과 따옴표 값)만 읽는다 · 판단")
     literals, tags = {}, {}
     seen_scripts, script_env = {}, {}
     for h in hooks:
         exe, script, inline = parse_command(h["command"], h["vars"])
-        label = f"[{h['scope']}] {h['event']}({h['matcher'] or '*'}) {Path(script).name if script else h['command'][:50]}"
+        label = f"[{h['scope']}{' · ' + h['origin'] if h.get('origin') else ''}] {h['event']}({h['matcher'] or '*'}) {Path(script).name if script else h['command'][:50]}"
         print(f"- {label}")
         unresolved = [x for x in (exe, script) if x and "$" in x]
         if unresolved and not inline:

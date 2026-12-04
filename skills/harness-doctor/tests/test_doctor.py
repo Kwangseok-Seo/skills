@@ -53,7 +53,7 @@ files = {
     "reported_hook.py": 'import sys, json\n\ndef main():\n    try:\n        json.load(sys.stdin)\n    except Exception as e:\n'
                         '        print(json.dumps({"systemMessage": f"x error: {e}"}))\n\nif __name__ == "__main__":\n    main()\n    sys.exit(0)\n',
 }
-for n in ("home_swallow.py", "envdir_swallow.py", "managed_swallow.py", "dropin_swallow.py"):
+for n in ("home_swallow.py", "envdir_swallow.py", "managed_swallow.py", "dropin_swallow.py", "fm_swallow.py", "agent_swallow.py"):
     files[n] = files["old_swallow.py"]
 for n, s in files.items():
     (hooks / n).write_text(s, encoding="utf-8")
@@ -129,7 +129,8 @@ for name, manifest, hooks_json, extra in (
      {"Stop": [{"hooks": [{"type": "command", "command": f'{PY} "${{CLAUDE_PLUGIN_ROOT}}/plug_swallow.py"'}]}]},
      {"more.json": json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": f'{PY} "${{CLAUDE_PLUGIN_ROOT}}/plug_more.py"'}]}]}}),
       "plug_swallow.py": SW, "plug_more.py": SW, "plug_inline.py": SW,
-      "skills/s1/SKILL.md": "---\nname: s1\nhooks:\n  PreToolUse:\n    - matcher: Bash\n---\nbody\n"}),
+      "plug_fm.py": SW,
+      "skills/s1/SKILL.md": f"---\nname: s1\nhooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n          command: {PY} \"${{CLAUDE_PLUGIN_ROOT}}/plug_fm.py\"\n---\nbody\n"}),
     ("off", {"name": "off"}, {"Stop": [{"hooks": [{"type": "command", "command": f'{PY} "${{CLAUDE_PLUGIN_ROOT}}/plug_off.py"'}]}]},
      {"plug_off.py": SW}),
     ("dflt", {"name": "dflt", "defaultEnabled": False},
@@ -146,9 +147,15 @@ for name, manifest, hooks_json, extra in (
 (home / "plugins" / "installed_plugins.json").write_text(json.dumps({"version": 2, "plugins": {
     f"{n}@mk": [{"scope": "user", "installPath": str(plug / n), "version": "1"}] for n in ("good", "off", "dflt")}}), encoding="utf-8")
 # frontmatter hooks in a user skill; 'hooks:' only in the body of another
-for n, body in (("fm", "---\nname: fm\nhooks:\n  Stop:\n    - hooks: []\n---\n"), ("nofm", "---\nname: nofm\n---\nhooks: in the body\n")):
+FM_USER = f"name: fm\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: {PY} {H}/fm_swallow.py\n          timeout: 10\n"
+FM_AGENT = f"name: ag\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: '{PY} {H}/agent_swallow.py'\n"
+FM_BAD = "name: bad\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: |\n            echo hi\n"
+for n, body in (("fm", f"---\n{FM_USER}---\n"), ("bad", f"---\n{FM_BAD}---\n"),
+                ("nofm", "---\nname: nofm\n---\nhooks: in the body\n")):
     (home / "skills" / n).mkdir(parents=True)
     (home / "skills" / n / "SKILL.md").write_text(body, encoding="utf-8")
+(home / "agents").mkdir()
+(home / "agents" / "ag.md").write_text(f"---\n{FM_AGENT}---\nbody\n", encoding="utf-8")
 
 # a /compact run whose PreCompact hook died, and a subagent transcript with its own death
 (home / "projects" / "p" / "c.jsonl").write_text(json.dumps({"type": "user", "message": {"role": "user", "content":
@@ -161,6 +168,38 @@ for n, body in (("fm", "---\nname: fm\nhooks:\n  Stop:\n    - hooks: []\n---\n")
 
 (home / "projects" / "p" / "m.jsonl").write_text(json.dumps({"type": "attachment", "attachment": {
     "type": "hook_system_message", "content": "x error", "hookName": "Stop", "hookEvent": "Stop"}}) + "\n", encoding="utf-8")
+
+# the YAML-subset parser, imported from the doctor under test: expected maps, PyYAML when installed, and rejections
+import importlib.util
+_spec = importlib.util.spec_from_file_location("doctor_under_test", DOCTOR)
+hd = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(hd)
+PARSE_OK = [
+    (FM_USER, {"Stop": [{"hooks": [{"type": "command", "command": f"{PY} {H}/fm_swallow.py", "timeout": 10}]}]}),
+    (FM_AGENT, {"Stop": [{"hooks": [{"type": "command", "command": f"{PY} {H}/agent_swallow.py"}]}]}),
+    ('hooks:\n  PreToolUse:\n    - matcher: "Write|Edit"  # quoted, then a comment\n      hooks:\n        - type: command\n'
+     "          command: echo 'it''s' ok # trailing comment\n          enabled: true\n  Stop:\n  - hooks:\n    - type: command\n      command: 'a ''b'' c'\n",
+     {"PreToolUse": [{"matcher": "Write|Edit", "hooks": [{"type": "command", "command": "echo 'it''s' ok", "enabled": True}]}],
+      "Stop": [{"hooks": [{"type": "command", "command": "a 'b' c"}]}]}),
+]
+PARSE_BAD = [FM_BAD, "hooks: {Stop: []}\n", "hooks:\n  Stop: &a []\n", "hooks:\n  Stop:\n    - hooks:\n      - type: command\n     command: x\n", "name: x\n"]
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
+
+def _rejects(text):
+    try:
+        hd.parse_hooks_yaml(text)
+    except ValueError:
+        return True
+    return False
+
+
+parser_ok = all(hd.parse_hooks_yaml(text) == want and (yaml is None or yaml.safe_load(text)["hooks"] == want) for text, want in PARSE_OK) \
+    and all(_rejects(text) for text in PARSE_BAD)
+print(f"(YAML-subset parser cross-checked against PyYAML: {'yes' if yaml else 'no — PyYAML not installed'})")
 
 p = subprocess.run([sys.executable, "-X", "utf8", str(DOCTOR), "--claude-home", str(home), "--projects-root", str(proot), "--managed-dir", str(managed)],
                    capture_output=True, text=True, encoding="utf-8",
@@ -206,7 +245,11 @@ CASES = [
     ("an enabled plugin's hooks are analyzed (hooks.json, a plugin.json path, an inline map)", all(any(f"HIGH D2 {n}" in l for l in lines) for n in ("plug_swallow.py", "plug_more.py", "plug_inline.py"))),
     ("hooks.json listed again in plugin.json is read once", sum(l == "- [plugin:good] Stop(*) plug_swallow.py" for l in out.splitlines()) == 1),
     ("a disabled plugin (enabledPlugins false · defaultEnabled false) is not analyzed, only named", not any("plug_off.py" in l or "plug_dflt.py" in l for l in out.splitlines()) and "off@mk" in out and "dflt@mk" in out),
-    ("frontmatter hooks are D0 (user skill, plugin skill) · 'hooks:' in the body is not", has("D0", "[global] fm") and has("D0", "[plugin:good] s1") and not has("D0", "nofm")),
+    ("a user skill's frontmatter hook is analyzed (label names the skill)", "- [global · skill fm] Stop(*) fm_swallow.py" in out.splitlines() and any("HIGH D2 fm_swallow.py" in l for l in lines)),
+    ("a plugin skill's frontmatter hook gets ${CLAUDE_PLUGIN_ROOT}", any("HIGH D2 plug_fm.py" in l for l in lines)),
+    ("an agent's frontmatter Stop hook is registered as SubagentStop", "- [global · agent ag] SubagentStop(*) agent_swallow.py" in out.splitlines()),
+    ("frontmatter YAML outside the subset is D0, not guessed · 'hooks:' in the body is ignored", has("D0", "[global · skill bad]") and not any("nofm" in l for l in out.splitlines())),
+    ("the YAML-subset parser matches the expected maps (and PyYAML, when installed), and rejects the rest", parser_ok),
     ("a non-Python script registered twice is analyzed once (one D6, one D2 INFO)", sum(" D6 twice.sh" in l for l in lines) == 1 and sum(" D2 " in l and "twice.sh" in l for l in lines) == 1),
     ("D6 documented plugin variables are not caught ($CLAUDE_PLUGIN_DATA, $CLAUDE_PLUGIN_OPTION_<KEY>)", not any(" D6 " in l and ("CLAUDE_PLUGIN_OPTION_TOKEN" in l or "CLAUDE_PLUGIN_DATA" in l) for l in lines)),
     ("D2 a handler that falls through and main() keeps working is MED (continue), not HIGH", any("MED  D2 continue_hook.py" in l for l in lines) and not any("HIGH D2 continue_hook.py" in l for l in lines)),
