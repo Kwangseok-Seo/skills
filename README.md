@@ -1,6 +1,6 @@
 # skills
 
-> Multilingual Claude Code skills. `dream` for memory consolidation, `session-seal` for resumable session snapshots, `session-retro` for gated session retrospectives, `to-html` for gated HTML visualization, `task-routine` for driving a checklist to commits with an autonomy dial, `meaning-diff` for reviewing what each line of a change means.
+> Multilingual Claude Code skills. `dream` for memory consolidation, `session-seal` for resumable session snapshots, `session-retro` for gated session retrospectives, `to-html` for gated HTML visualization, `task-routine` for driving a checklist to commits with an autonomy dial, `meaning-diff` for reviewing what each line of a change means, `harness-doctor` for checking that your hooks are alive and doing their job.
 
 A small, opinionated collection of [Claude Code](https://docs.claude.com/en/docs/claude-code) skills published as a single plugin. Each skill ships in two language variants — English and Korean — so the one that matches how you actually talk to your agent triggers cleanly.
 
@@ -33,6 +33,8 @@ cp -r skills/skills/task-routine     ~/.claude/skills/task-routine
 cp -r skills/skills/task-routine-ko  ~/.claude/skills/task-routine-ko
 cp -r skills/skills/meaning-diff     ~/.claude/skills/meaning-diff
 cp -r skills/skills/meaning-diff-ko  ~/.claude/skills/meaning-diff-ko
+cp -r skills/skills/harness-doctor     ~/.claude/skills/harness-doctor
+cp -r skills/skills/harness-doctor-ko  ~/.claude/skills/harness-doctor-ko
 ```
 
 PowerShell (Windows):
@@ -51,6 +53,8 @@ Copy-Item -Recurse skills/skills/task-routine     ~/.claude/skills/task-routine
 Copy-Item -Recurse skills/skills/task-routine-ko  ~/.claude/skills/task-routine-ko
 Copy-Item -Recurse skills/skills/meaning-diff     ~/.claude/skills/meaning-diff
 Copy-Item -Recurse skills/skills/meaning-diff-ko  ~/.claude/skills/meaning-diff-ko
+Copy-Item -Recurse skills/skills/harness-doctor     ~/.claude/skills/harness-doctor
+Copy-Item -Recurse skills/skills/harness-doctor-ko  ~/.claude/skills/harness-doctor-ko
 ```
 
 ## Available skills
@@ -69,6 +73,8 @@ Copy-Item -Recurse skills/skills/meaning-diff-ko  ~/.claude/skills/meaning-diff-
 | `task-routine-ko`  | ko   | Korean variant of `task-routine`                                                   |
 | `meaning-diff`     | en   | Line-by-line meaning diff of a change — HTML review page or PR body, backed by tests |
 | `meaning-diff-ko`  | ko   | Korean variant of `meaning-diff`                                                  |
+| `harness-doctor`   | en   | Checks hooks are alive — read-only diagnosis, experiments for judgment calls, warning relay rates |
+| `harness-doctor-ko`| ko   | Korean variant of `harness-doctor`                                                |
 
 ### `dream` — what it does
 
@@ -159,6 +165,12 @@ plus `⚠` for rows whose correctness the diff cannot settle. Each tag is then b
 | `pr [<base>]` | the author opening a PR | a GitHub PR body in Markdown: only the rows that are not `same`, the diagram, the test matrix, *answered before you ask*; posting it and committing the tests are separate opt-ins |
 
 On a trading bot's "don't close below the third entry" guard, the first prototype found that the position lookup returns `[]` on a database error, so the guard switched itself off exactly when the database wobbled — a ⚠ row backed by a test that pinned the silent fallback. Trials of the skill on the same commit went further than the prototype in two places: they confirmed the ★ rows through the unchanged caller (an assertion failure on the old code, not a missing-parameter error), and they caught a `close_all()` call that only moved from an `elif` into a nested `if` — a real `changed` row in Python that `git diff -w` reports as unchanged.
+
+### `harness-doctor` — what it does
+
+Hooks are deterministic, but when they die or drift they are silent: a hook that swallows its exception with `exit 0`, one that reads an environment variable nobody sets, a warning that fires on a different threshold than the rule it enforces, a dashboard that counts a hook by copying its wording — all print normal output and exit 0. `harness-doctor` starts from a read-only script that never runs a hook (statically analyzes hook sources, counts `hook_non_blocking_error` records in transcripts, probes the environment), settles each judgment call with a small experiment, measures from transcripts whether warning hooks ever reach the user, and fixes only what you approve, item by item.
+
+It was built against two targets on one machine. The second — project-level hooks — added five checks the first never needed, and turned up a SessionEnd hook shared by five repositories that printed its errors to stderr and then exited 0 (so nobody ever saw them), and a formatter hook that read `$CLAUDE_TOOL_INPUT`, which an experiment showed is always empty: the hook had never run once. What each check looks for and where it came from is in `CHECKS.md` inside the skill.
 
 ## Why ko / en variants?
 

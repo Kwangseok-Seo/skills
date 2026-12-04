@@ -1,6 +1,6 @@
 # skills
 
-> 다국어 Claude Code skills 모음. 메모리 통합용 `dream`, 이어받기 가능한 세션 봉인용 `session-seal`, GATE 기반 세션 회고용 `session-retro`, 가치 판정 후 HTML 시각화 변환용 `to-html`, 자율성 다이얼로 체크리스트를 커밋까지 몰고 가는 `task-routine`, 변경의 줄마다 뜻을 비교하는 `meaning-diff`.
+> 다국어 Claude Code skills 모음. 메모리 통합용 `dream`, 이어받기 가능한 세션 봉인용 `session-seal`, GATE 기반 세션 회고용 `session-retro`, 가치 판정 후 HTML 시각화 변환용 `to-html`, 자율성 다이얼로 체크리스트를 커밋까지 몰고 가는 `task-routine`, 변경의 줄마다 뜻을 비교하는 `meaning-diff`, hook 이 살아서 일하는지 진단하는 `harness-doctor`.
 
 [Claude Code](https://docs.claude.com/en/docs/claude-code) 용 skills 모음을 단일 plugin 으로 publish 한 저장소. 각 skill 은 영어판과 한국어판 두 변형으로 제공되어, 실제로 에이전트에게 말하는 언어에 맞춰 깔끔하게 트리거된다.
 
@@ -33,6 +33,8 @@ cp -r skills/skills/task-routine     ~/.claude/skills/task-routine
 cp -r skills/skills/task-routine-ko  ~/.claude/skills/task-routine-ko
 cp -r skills/skills/meaning-diff     ~/.claude/skills/meaning-diff
 cp -r skills/skills/meaning-diff-ko  ~/.claude/skills/meaning-diff-ko
+cp -r skills/skills/harness-doctor     ~/.claude/skills/harness-doctor
+cp -r skills/skills/harness-doctor-ko  ~/.claude/skills/harness-doctor-ko
 ```
 
 PowerShell (Windows):
@@ -51,6 +53,8 @@ Copy-Item -Recurse skills/skills/task-routine     ~/.claude/skills/task-routine
 Copy-Item -Recurse skills/skills/task-routine-ko  ~/.claude/skills/task-routine-ko
 Copy-Item -Recurse skills/skills/meaning-diff     ~/.claude/skills/meaning-diff
 Copy-Item -Recurse skills/skills/meaning-diff-ko  ~/.claude/skills/meaning-diff-ko
+Copy-Item -Recurse skills/skills/harness-doctor     ~/.claude/skills/harness-doctor
+Copy-Item -Recurse skills/skills/harness-doctor-ko  ~/.claude/skills/harness-doctor-ko
 ```
 
 ## 제공 Skills
@@ -69,6 +73,8 @@ Copy-Item -Recurse skills/skills/meaning-diff-ko  ~/.claude/skills/meaning-diff-
 | `task-routine-ko`  | ko   | `task-routine` 의 한국어 변형                                                       |
 | `meaning-diff`     | en   | 변경의 줄마다 전/후 뜻을 비교 — HTML 리뷰 페이지 또는 PR 본문, 테스트로 뒷받침      |
 | `meaning-diff-ko`  | ko   | `meaning-diff` 의 한국어 변형                                                       |
+| `harness-doctor`   | en   | hook 이 살아 있는지 진단 — 읽기 전용 진단, 판단 항목은 실험으로, 경고 전달률 측정    |
+| `harness-doctor-ko`| ko   | `harness-doctor` 의 한국어 변형                                                     |
 
 ### `dream` 이 무엇을 하는가
 
@@ -159,6 +165,12 @@ diff 는 글자가 바뀐 줄을 보여 준다. 리뷰어에게 필요한 것은
 | `pr [<base>]` | PR 을 여는 작성자 | GitHub PR 본문 Markdown: `동일` 이 아닌 행만, 그림, 테스트 행렬, *묻기 전에 답함*; 게시와 테스트 커밋은 각각 따로 승인 |
 
 트레이딩 봇의 "세 번째 진입가 아래에선 청산하지 않는다" 가드에서, 첫 시제품은 포지션 조회가 DB 오류 때 `[]` 를 돌려줘 DB 가 흔들리는 바로 그 순간 가드가 스스로 꺼진다는 것을 찾았다 — 조용한 폴백을 고정한 테스트가 뒷받침하는 ⚠ 행이다. 같은 커밋에 스킬을 시험 실행해 보니 두 곳에서 시제품보다 나아갔다: ★ 행을 안 바뀐 호출부를 통해 확인했고(매개변수 부재 에러가 아니라 옛 코드의 단언 실패), `elif` 에서 중첩 `if` 안으로 옮겨지기만 한 `close_all()` 호출을 잡았다 — 파이썬에선 진짜 `변경` 행인데 `git diff -w` 는 안 바뀐 것으로 보고한다.
+
+### `harness-doctor` 가 무엇을 하는가
+
+hook 은 결정론적이지만 죽거나 어긋나면 조용하다: 예외를 `exit 0` 으로 삼킨 hook, 아무도 안 채우는 환경변수를 읽는 hook, 집행하는 rule 과 다른 문턱으로 울리는 경고, hook 문구를 복제해 세는 계기판 — 모두 정상 출력과 exit 0 을 낸다. `harness-doctor` 는 hook 을 실행하지 않는 읽기 전용 스크립트로 시작해(hook 소스 정적 분석, transcript 의 `hook_non_blocking_error` 집계, 환경 프로브), 판단이 필요한 항목은 작은 실험으로 확정하고, 경고형 hook 이 사용자에게 닿는지 transcript 에서 재며, 고치기는 항목마다 승인받은 것만 한다.
+
+한 머신의 두 대상에 돌려 가며 만들었다. 두 번째 대상인 프로젝트 hook 이 첫 대상에선 필요 없던 점검 다섯 개를 더했고, repo 다섯 개가 공유하는 SessionEnd hook 이 오류를 stderr 에 찍고 exit 0 으로 끝나 아무도 본 적이 없다는 것, 포매터 hook 이 읽던 `$CLAUDE_TOOL_INPUT` 이 실험해 보니 늘 비어 있어 그 hook 이 한 번도 돈 적이 없다는 것을 찾았다. 점검 항목과 그 출처는 스킬 안의 `CHECKS.md` 에 있다.
 
 ## 왜 ko / en 을 따로 분리했나?
 

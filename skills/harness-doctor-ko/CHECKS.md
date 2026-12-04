@@ -1,0 +1,41 @@
+# harness doctor — 진단 스크립트 점검 항목
+
+```
+python -X utf8 scripts/harness_doctor.py [--claude-home DIR] [--projects-root DIR]
+```
+
+조사형이라 늘 exit 0 이다. 발견마다 심각도와, 사람이 정해야 하면 `판단` 표시가 붙는다. hook 을 실행하지 않는다.
+
+| 점검 | 보는 것 | 출처 |
+|---|---|---|
+| D0 | 명령에서 스크립트를 못 찾아 **분석하지 않은** hook | 변이 검사에서 진단기 자신이 따옴표 경로의 hook 을 조용히 건너뛰고 있었다 |
+| D1 | 실행 파일 · 스크립트 존재 | 실험: 실행 파일이 없으면 호출마다 exit 127 |
+| D2 | 넓은 `except` 가 exit 0 으로 삼키나 (최상위 HIGH / 내부 MED). reconfigure 와 stderr 쓰기만 감싼 try 는 제외. **stdout 쓰기는 본업이라 제외하지 않음** | 전역 hook 8개가 모두 삼키고 있었다. 프로젝트 hook 하나는 자기 stdout 쓰기를 삼켰다 |
+| D3 | transcript 의 `hook_non_blocking_error` (모델에겐 안 보이는 사망 기록) | 실험: `exit 1` · 실행 파일 없음 둘 다 기록된다 — 단 hook 이 먼저 exit 0 으로 끝나지 않을 때만 |
+| D4 | deny JSON 과 exit 2 혼용 · 차단 hook 에 TAG 가 없음 | 차단 hook 하나만 exit 2 를 쓰고 나머지는 deny JSON 이었다 |
+| D5 | 다른 .py 가 hook 의 태그 또는 문장 조각(공백 포함 12자 이상)을 복제 | hook 을 문구로 세던 계기판. 첫 실행에서 식별자 한 단어가 36건 소음을 내서 뺐다 |
+| D6 | 문서에 없는 `$CLAUDE_*` 를 읽음 | 포매터 hook 이 `$CLAUDE_TOOL_INPUT` 을 읽었다. 실험으로 **빈 값** 확인(입력 746바이트는 stdin 으로 온다) — 그 hook 은 한 번도 동작한 적이 없었다 |
+| D7 | `hook_success` 주입 횟수 · 평균 크기 | 경고형 hook 후보와 컨텍스트 비용 |
+| D8 | `wc -m` 이 바이트를 세나 · Python 기본 인코딩 · 스크립트 아닌 Bash PreToolUse hook (명령 재작성기) | 길이 규칙이 바이트로 오측정됐다. cp949 콘솔 크래시. 명령 재작성기의 grep 이 exit 0 으로 오탐을 냈다 |
+
+## 만들 때 돌린 두 대상
+
+| 대상 | HIGH | 나온 것 |
+|---|---:|---|
+| 1. 전역 hook 10개 (고친 뒤) | 0 | 경고 hook 의 상태 파일에 MED 2건 — 문서화된 보조 예외(판단) |
+| 2. 프로젝트 hook 7개 (repo 6개) | 2 | repo 5개가 공유하는 SessionEnd hook 이 stderr 를 찍고 **exit 0** 으로 끝나 아무도 못 봤다. SessionStart hook 하나가 자기 stdout 쓰기를 `pass` 로 삼켰다. PostToolUse 포매터 hook 이 빈 `$CLAUDE_TOOL_INPUT` 을 읽어 **한 번도 동작하지 않았다** |
+
+**대상 2 가 점검 목록에 더한 것**: D0, D6, 따옴표 친 경로 파싱, 공유 hook 표시, D2 의 stdout 규칙. 대상 1 만으로 확정했다면 다섯 다 빠졌다.
+
+## 시험
+
+- `tests/test_doctor.py` 17/17: 위 결함 모양의 fixture 를 잡고, 고친 모양은 안 잡는다
+- `tests/mutate.py` 7/7: 점검 로직을 하나씩 망가뜨리면 시험이 실패한다. 변이 검사가 진단기의 구멍 2개(따옴표 경로를 조용히 건너뜀, `sys.exit(2)` 미검증)를 찾았다
+
+## 한계
+
+- Python hook 만 정적 분석한다. `.ps1` · `.sh` · 외부 바이너리는 D0/D2 INFO 로 넘긴다
+- `KNOWN_ENV` 는 문서에서 확인한 4개뿐이다. 빠진 게 있으면 D6 이 오탐한다(판단 표시)
+- D5 는 문자열 리터럴만 본다. 정규식이나 조립된 문구는 못 잡는다
+- 경고 전달률, 문턱과 rule 대조, 조항 원장은 판단 단계라 여기 없다 — SKILL.md 에 있다
+- Windows + Git Bash + Anaconda 한 머신에서만 돌렸다
