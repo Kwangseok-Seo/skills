@@ -8,7 +8,7 @@ python -X utf8 scripts/harness_doctor.py [--claude-home DIR] [--projects-root DI
 
 | 점검 | 보는 것 | 출처 |
 |---|---|---|
-| D0 | 명령에서 스크립트를 못 찾아 **분석하지 않은** hook | 변이 검사에서 진단기 자신이 따옴표 경로의 hook 을 조용히 건너뛰고 있었다 |
+| D0 | **분석하지 않은** hook (명령에서 스크립트를 못 찾았거나, 경로에 풀 수 없는 변수가 있다 — 예: 전역 hook 의 `$CLAUDE_PROJECT_DIR`) | 변이 검사에서 진단기 자신이 따옴표 경로의 hook 을 조용히 건너뛰고 있었다 |
 | D1 | 실행 파일 · 스크립트 존재. 경로는 셸처럼 푼다: `~`, 환경과 settings `env` 의 `$VAR` / `${VAR}`, 프로젝트 hook 의 `$CLAUDE_PROJECT_DIR` 는 그 프로젝트 폴더 | 실험: 실행 파일이 없으면 호출마다 exit 127 |
 | D2 | 넓은 `except` 가 exit 0 으로 삼키나 (최상위 HIGH / 내부 MED). reconfigure 와 stderr 쓰기만 감싼 try 는 제외. **stdout 쓰기는 본업이라 제외하지 않음** | 전역 hook 8개가 모두 삼키고 있었다. 프로젝트 hook 하나는 자기 stdout 쓰기를 삼켰다 |
 | D3 | transcript 의 `hook_non_blocking_error` (모델에겐 안 보이는 사망 기록) | 실험: `exit 1` · 실행 파일 없음 둘 다 기록된다 — 단 hook 이 먼저 exit 0 으로 끝나지 않을 때만 |
