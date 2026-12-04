@@ -24,7 +24,7 @@ MUTANTS = {
     "settings env not used to expand paths": (' | {k: str(v) for k, v in env.items()}', ""),
     "global hooks inherit the doctor's own CLAUDE_PROJECT_DIR": ('if k != "CLAUDE_PROJECT_DIR"', "if True"),
     "unresolved path reported as missing (D1)": ("if unresolved and not inline:", "if False:"),
-    "unrecorded events treated as unmeasured": ('DEATH_UNRECORDED = {"SessionEnd", "InstructionsLoaded"}', "DEATH_UNRECORDED = set()"),
+    "unrecorded events treated as unmeasured": ('DEATH_UNRECORDED = {"SessionEnd", "InstructionsLoaded", "MessageDisplay", "CwdChanged"}', "DEATH_UNRECORDED = set()"),
     "unmeasured events assumed recorded": ("elif ev not in DEATH_RECORDED:", "elif False:"),
     "managed settings not read": ('files = [("managed", managed / "managed-settings.json")]', "files = []"),
     "managed env ignored": (' | scope_env[h["scope"]] | scope_env["managed"]', ' | scope_env[h["scope"]]'),
@@ -35,6 +35,8 @@ MUTANTS = {
     "CLAUDE_PLUGIN_ROOT not given": ('"CLAUDE_PLUGIN_ROOT": str(root)', '"X_ROOT": str(root)'),
     "frontmatter scan off": ('if m and re.search(r"^hooks:", m.group(1), re.M):', "if False:"),
     "'hooks:' searched in the whole file": ('re.search(r"^hooks:", m.group(1), re.M)', 're.search(r"^hooks:", txt, re.M)'),
+    "compact-output deaths not read": ('if isinstance(c, str) and "<local-command-stdout>" in c:', "if False:"),
+    "subagent transcripts not read": ('.rglob("*.jsonl")', '.glob("*/*.jsonl")'),
 }
 bad = 0
 for label, (a, b) in MUTANTS.items():

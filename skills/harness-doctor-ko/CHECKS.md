@@ -41,20 +41,27 @@ python -X utf8 scripts/harness_doctor.py [--claude-home DIR] [--projects-root DI
 
 ## 어느 이벤트가 hook 의 죽음을 기록하나
 
-`claude -p` (Claude Code 2.1.336)로 쟀다: 이벤트마다 표식 줄을 쓰고, 태그 붙은 stderr 와 함께 exit 1 하거나 stdout 과 함께 exit 0 하는 hook 을 걸었다.
+`claude -p` (Claude Code 2.1.336, Windows)로 쟀다. 문서에 있는 34개 이벤트 전부에 표식 줄을 쓰는 hook 을 걸고, 태그 붙은 stderr 와 함께 exit 1 하거나 stdout 과 함께 exit 0 하게 했다. 첫 실행은 파일 읽기, 없는 파일 읽기, `cd`, 권한이 필요한 명령, subagent 호출을 하고, 두 번째 실행은 그 세션을 `/compact` 로 이어 붙인다.
 
-| 이벤트 | exit 0 일 때 transcript | exit 1 일 때 transcript | exit 1 일 때 다른 곳 |
+| 이벤트 | exit 0 | exit 1 | exit 1 일 때 다른 곳 |
 |---|---|---|---|
-| SessionStart · UserPromptSubmit · PreToolUse · PostToolUse · Stop | `hook_success` | `hook_non_blocking_error` | — |
+| SessionStart · UserPromptSubmit · PreToolUse · PostToolUse · PostToolUseFailure · PostToolBatch · Stop · SubagentStart · SubagentStop | `hook_success` | `hook_non_blocking_error` | — |
+| PreCompact · PostCompact (수동 `/compact`) | `/compact` 출력 속 `completed successfully` 줄 | 같은 자리의 `<이벤트> [<명령>] failed: <stderr>` 줄 — D3 이 읽는다 | — |
 | SessionEnd | 없음 | 없음 | `claude -p` stderr 에 한 줄 |
-| InstructionsLoaded (한 실행에 16번 발동) | 없음 | 없음 | 없음 |
+| InstructionsLoaded (32번 발동) · MessageDisplay · CwdChanged | 없음 | 없음 | 없음 |
+| 나머지 19개 (Setup, UserPromptExpansion, PermissionRequest, Notification, …) | `-p` 로 안 일어남 | | |
 
-Windows 측정이고, InstructionsLoaded 는 macOS 결과와 같다. 대화형 모드와 다른 이벤트(PreCompact, Notification, SubagentStop, …)는 재지 않았다. 진단기는 두 집합을 `DEATH_RECORDED` / `DEATH_UNRECORDED` 로 들고, `DEATH_RECORDED` 밖 이벤트의 hook 에는 전부 D3 INFO 를 단다 — '기록된 사망 0건' 이 그 이벤트까지 덮는 것으로 읽히지 않게.
+- SubagentStop 은 두 번 발동했는데 기록은 한 건이다. 어느 쪽이 안 남았는지는 가리지 못했다.
+- PermissionRequest 는 이 머신의 기본 권한 모드가 `auto` 라 발동하지 않았다. 다른 모드는 안 해 봤다.
+- InstructionsLoaded 는 macOS 결과와 같다. 대화형 모드와 자동 compaction 은 재지 않았다.
+- D3 은 subagent transcript(`<세션>/subagents/`)도 읽는다.
+
+진단기는 두 집합을 `DEATH_RECORDED` / `DEATH_UNRECORDED` 로 들고, `DEATH_RECORDED` 밖 이벤트의 hook 에는 전부 D3 INFO 를 단다 — '기록된 사망 0건' 이 그 이벤트까지 덮는 것으로 읽히지 않게.
 
 ## 시험
 
-- `tests/test_doctor.py` 37/37: 위 결함 모양의 fixture 를 잡고, 고친 모양은 안 잡는다
-- `tests/mutate.py` 28/28: 점검 로직을 하나씩 망가뜨리면 시험이 실패한다. 변이 검사가 진단기의 구멍 2개(따옴표 경로를 조용히 건너뜀, `sys.exit(2)` 미검증)를 찾았다
+- `tests/test_doctor.py` 39/39: 위 결함 모양의 fixture 를 잡고, 고친 모양은 안 잡는다
+- `tests/mutate.py` 30/30: 점검 로직을 하나씩 망가뜨리면 시험이 실패한다. 변이 검사가 진단기의 구멍 2개(따옴표 경로를 조용히 건너뜀, `sys.exit(2)` 미검증)를 찾았다
 
 ## 한계
 
@@ -62,7 +69,7 @@ Windows 측정이고, InstructionsLoaded 는 macOS 결과와 같다. 대화형 �
 - `KNOWN_ENV` 는 hooks · plugins reference 에 있는 변수 7개와 `CLAUDE_PLUGIN_OPTION_` 접두사다. 문서에 새로 생기면 D6 이 오탐한다(판단 표시)
 - settings 의 `env` 블록은 그 범위의 hook 에 적용한다: 전역 settings 는 모든 hook, 프로젝트 settings 는 그 프로젝트 hook. 여러 곳에 등록된 스크립트는 그 모든 곳이 정의한 변수만 면제한다
 - D2 HIGH 가 과하게 매기는 최상위 handler 모양이 둘 있다: 실패를 기록하고 계속 일하는 것(예: `except Exception: payload, parsed = raw[:N], False` 뒤에 기록을 쓴다), 그리고 fail-closed 가지가 `sys.exit(2)` 리터럴이 아니라 helper 의 반환값으로 exit 2 를 내는 혼합형. HIGH 에 손대기 전에 handler 를 읽는다
-- D3 은 SessionEnd · InstructionsLoaded 의 죽음을 못 보고, 다른 이벤트 대부분은 재지 않았다 — 위 표. 그 이벤트들에선 hook 이 직접 쓰는 로그 파일이 유일한 통로다
+- D3 은 SessionEnd · InstructionsLoaded · MessageDisplay · CwdChanged 의 죽음을 못 보고, 19개 이벤트는 재지 못했다 — 위 표. 그 이벤트들에선 hook 이 직접 쓰는 로그 파일이 유일한 통로다
 - D5 는 문자열 리터럴만 본다. 정규식이나 조립된 문구는 못 잡는다
 - 경고 전달률, 문턱과 rule 대조, 조항 원장은 판단 단계라 여기 없다 — SKILL.md 에 있다
 - Windows + Git Bash + Anaconda 와 macOS(Python 3.14 — 수정 없이 시험·변이 검사 통과)에서 돌렸다

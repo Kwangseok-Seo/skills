@@ -36,10 +36,13 @@ from pathlib import Path
 KNOWN_ENV = {"CLAUDE_PROJECT_DIR", "CLAUDE_ENV_FILE", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "CLAUDE_CODE_REMOTE",
              "CLAUDE_EFFORT", "CLAUDE_CODE_BRIDGE_SESSION_ID"}
 KNOWN_ENV_PREFIX = ("CLAUDE_PLUGIN_OPTION_",)
-# 이벤트별로 hook 의 죽음이 transcript 에 남는지 — claude -p 로 측정 (Claude Code 2.1.336, Windows 와 macOS).
-# 실행 중에 물어볼 수 없다: hook 을 실제로 죽여 봐야만 안다. 두 집합 어디에도 없는 이벤트는 재지 않았다.
-DEATH_RECORDED = {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"}
-DEATH_UNRECORDED = {"SessionEnd", "InstructionsLoaded"}
+# 이벤트별로 hook 의 죽음이 transcript 에 남는지 — claude -p 로 측정 (Claude Code 2.1.336, Windows; InstructionsLoaded 는
+# macOS 도). PreCompact · PostCompact 의 죽음은 첨부가 아니라 /compact 출력 속 'failed:' 줄로 남는다.
+# 실행 중에 물어볼 수 없다: hook 을 실제로 죽여 봐야만 안다. 두 집합 어디에도 없는 이벤트는 재지 않았다
+# (대부분 claude -p 로는 일으킬 수 없다).
+DEATH_RECORDED = {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PostToolBatch",
+                  "Stop", "SubagentStart", "SubagentStop", "PreCompact", "PostCompact"}
+DEATH_UNRECORDED = {"SessionEnd", "InstructionsLoaded", "MessageDisplay", "CwdChanged"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "Sessions", "out", "data", "target", "dist", "build"}
 findings: list[tuple[str, str, str, str]] = []  # (id, severity, target, evidence)
 
@@ -312,16 +315,24 @@ def scan_transcripts(claude_home: Path):
     died = Counter()
     died_ex = {}
     inj = defaultdict(lambda: [0, 0])
-    files = list((claude_home / "projects").glob("*/*.jsonl"))
+    # subagent transcript(<세션>/subagents/)는 자기 hook 의 죽음을 따로 기록한다
+    files = list((claude_home / "projects").rglob("*.jsonl"))
     for f in files:
         with f.open(encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                if '"hook_' not in line:
+                if '"hook_' not in line and "] failed: " not in line:
                     continue
                 try:
-                    a = json.loads(line).get("attachment")
+                    o = json.loads(line)
+                    a = o.get("attachment")
                 except Exception:
                     continue
+                c = (o.get("message") or {}).get("content") if isinstance(o.get("message"), dict) else None
+                if isinstance(c, str) and "<local-command-stdout>" in c:
+                # /compact 는 자기 hook 결과를 명령 출력 안에 적는다: '<이벤트> [<명령>] failed: <stderr>'
+                    for m in re.finditer(r"^(?:<local-command-stdout>)?([A-Za-z]+) \[(.*)\] failed: (.*?)(?:</local-command-stdout>)?$", c, re.M):
+                        died[m.group(2)] += 1
+                        died_ex[m.group(2)] = (m.group(1), "?", m.group(3)[:120])
                 if not isinstance(a, dict):
                     continue
                 if a.get("type") == "hook_non_blocking_error":

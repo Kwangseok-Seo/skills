@@ -56,7 +56,7 @@ settings = {"env": {"CLAUDE_CONTEXT_WINDOW": "1000000", "HOOKS_DIR": H}, "enable
     ]}],
     "SessionEnd": [{"hooks": [{"type": "command", "command": f"{PY} {H}/clean.py"}]}],
     "InstructionsLoaded": [{"hooks": [{"type": "command", "command": f"{PY} {H}/clean.py"}]}],
-    "PreCompact": [{"hooks": [{"type": "command", "command": f"{PY} {H}/clean.py"}]}],
+    "Notification": [{"hooks": [{"type": "command", "command": f"{PY} {H}/clean.py"}]}],
     "PreToolUse": [
         {"matcher": "Agent", "hooks": [{"type": "command", "command": f"{PY} {H}/inner_swallow.py"},
                                        {"type": "command", "command": f"{PY} {H}/mixed.py"}]},
@@ -127,6 +127,15 @@ for n, body in (("fm", "---\nname: fm\nhooks:\n  Stop:\n    - hooks: []\n---\n")
     (home / "skills" / n).mkdir(parents=True)
     (home / "skills" / n / "SKILL.md").write_text(body, encoding="utf-8")
 
+# a /compact run whose PreCompact hook died, and a subagent transcript with its own death
+(home / "projects" / "p" / "c.jsonl").write_text(json.dumps({"type": "user", "message": {"role": "user", "content":
+    "<local-command-stdout>Compacted\nPreCompact [x.py] completed successfully\nPreCompact [compact_hook.py] failed: compact boom</local-command-stdout>"}}) + "\n",
+    encoding="utf-8")
+(home / "projects" / "p" / "sid" / "subagents").mkdir(parents=True)
+(home / "projects" / "p" / "sid" / "subagents" / "agent-1.jsonl").write_text(json.dumps({"type": "attachment", "attachment": {
+    "type": "hook_non_blocking_error", "hookName": "SubagentStop", "exitCode": 1, "stderr": "sub boom", "command": "sub_hook.py"}}) + "\n",
+    encoding="utf-8")
+
 p = subprocess.run([sys.executable, "-X", "utf8", str(DOCTOR), "--claude-home", str(home), "--projects-root", str(proot), "--managed-dir", str(managed)],
                    capture_output=True, text=True, encoding="utf-8",
                    env={**os.environ, "HOME": str(tmp), "USERPROFILE": str(tmp), "CLAUDE_PROJECT_DIR": str(tmp)})  # ~ = tmp (Windows Python reads USERPROFILE)
@@ -174,8 +183,11 @@ CASES = [
     ("frontmatter hook 은 D0 (사용자 스킬, plugin 스킬) · 본문의 'hooks:' 는 아님", has("D0", "[global] fm") and has("D0", "[plugin:good] s1") and not has("D0", "nofm")),
     ("두 곳에 등록된 비 Python 스크립트는 한 번만 분석 (D6 하나, D2 INFO 하나)", sum(" D6 twice.sh" in l for l in lines) == 1 and sum(" D2 " in l and "twice.sh" in l for l in lines) == 1),
     ("D6 문서에 있는 plugin 변수는 안 잡힘 ($CLAUDE_PLUGIN_DATA, $CLAUDE_PLUGIN_OPTION_<KEY>)", not any(" D6 " in l and ("CLAUDE_PLUGIN_OPTION_TOKEN" in l or "CLAUDE_PLUGIN_DATA" in l) for l in lines)),
+    ("D3 /compact 출력 속 PreCompact 죽음을 센다", any(" D3 PreCompact compact_hook.py" in l for l in lines) and not any("D3 PreCompact x.py" in l for l in lines)
+     and "compact boom</local-command-stdout>" not in out),
+    ("D3 subagent transcript 의 죽음을 센다", any(" D3 SubagentStop sub_hook.py" in l for l in lines)),
     ("D3 SessionEnd / InstructionsLoaded hook 은 표시: 죽어도 기록이 안 남는다", has("D3", "SessionEnd · 기록 안 됨") and has("D3", "InstructionsLoaded · 기록 안 됨")),
-    ("D3 재지 않은 이벤트(PreCompact)는 '측정 안 함' 으로 표시", has("D3", "PreCompact · 측정 안 함")),
+    ("D3 재지 않은 이벤트(Notification)는 '측정 안 함' 으로 표시", has("D3", "Notification · 측정 안 함")),
     ("D3 기록된다고 잰 이벤트(PreToolUse)에는 메모 없음", not any(" D3 " in l and l.split(" D3 ", 1)[1].startswith("PreToolUse ·") for l in lines)),
     ("D3 사망 이력", has("D3", "PreToolUse:Bash")),
     ("exit 0 (조사형)", p.returncode == 0),
