@@ -1,0 +1,383 @@
+"""harness doctor — hook 과 그 주변이 살아서 일하는지 읽기 전용으로 진단한다.
+
+    python -X utf8 harness_doctor.py [--claude-home DIR] [--projects-root DIR]
+
+hook 을 **실행하지 않는다**(draft 를 쓰는 hook 도 있다). 소스 정적 분석 + transcript 집계 + 환경 프로브.
+조사형: 판정을 내리지 않고 발견을 나열하므로 늘 exit 0. 발견마다 심각도(HIGH/MED/INFO)와
+'판단' 표시(사람이 정해야 함)를 붙인다.
+
+점검 (모두 이 도구를 만들면서 실제로 나온 결함):
+  D1 실행 파일 · 스크립트가 존재하나        — 없으면 매번 exit 127, 기록은 남지만 기능은 0
+  D2 예외를 exit 0 으로 삼키나 (Python)     — 삼키면 Claude Code 의 hook_non_blocking_error 기록이 안 생긴다
+  D3 사망 이력 (hook_non_blocking_error)   — transcript 첨부. 모델에겐 안 보인다
+  D4 차단 계약                             — deny JSON + exit 0 과 exit 2 가 섞였나, 태그가 있나
+  D5 hook 문구를 다른 코드가 복제하나       — 계기판이 문구로 세면 문구를 고칠 때 조용히 0
+  D6 확인 안 된 환경변수                    — hook 입력은 stdin JSON. 문서에 없는 $CLAUDE_* 는 비어 있을 수 있다
+  D7 주입 빈도 · 크기 (hook_success)        — 컨텍스트 비용, 경고형 hook 후보 (전달률은 판단 단계)
+  D8 환경                                  — locale(wc -m 이 바이트를 세나), 콘솔 인코딩, 명령 재작성 hook
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import warnings
+from collections import Counter, defaultdict
+from pathlib import Path
+
+# Claude Code 가 hook 프로세스에 주는 것으로 문서에서 확인된 변수 (그 밖은 '확인 안 됨' — 판단)
+KNOWN_ENV = {"CLAUDE_PROJECT_DIR", "CLAUDE_ENV_FILE", "CLAUDE_PLUGIN_ROOT", "CLAUDE_CODE_REMOTE"}
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "Sessions", "out", "data", "target", "dist", "build"}
+findings: list[tuple[str, str, str, str]] = []  # (id, severity, target, evidence)
+
+
+def find(check, sev, target, evidence):
+    findings.append((check, sev, target, evidence))
+
+
+# ── 수집 ─────────────────────────────────────────────────────────────────────
+def load_hooks(claude_home: Path, projects_root: Path | None):
+    files = [("global", claude_home / "settings.json"), ("global", claude_home / "settings.local.json")]
+    if projects_root:
+        for p in sorted(projects_root.iterdir()):
+            for n in ("settings.json", "settings.local.json"):
+                files.append((p.name, p / ".claude" / n))
+    hooks = []
+    for scope, f in files:
+        if not f.is_file():
+            continue
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except Exception as e:
+            find("D0", "HIGH", str(f), f"settings 파싱 실패: {e}")
+            continue
+        for event, groups in (d.get("hooks") or {}).items():
+            for g in groups or []:
+                for h in g.get("hooks") or []:
+                    if h.get("type", "command") == "command":
+                        hooks.append({"scope": scope, "event": event, "matcher": g.get("matcher", ""),
+                                      "command": h.get("command", ""), "timeout": h.get("timeout")})
+    return hooks
+
+
+SCRIPT_EXT = (".py", ".ps1", ".sh", ".js", ".mjs", ".cjs", ".ts", ".rb")
+
+
+def parse_command(cmd: str):
+    """(실행 파일, 스크립트 경로, inline 여부). 따옴표 경로 · Windows 역슬래시 경로를 다룬다."""
+    try:
+        toks = shlex.split(cmd.replace("\\", "/"), posix=True)
+    except ValueError:
+        toks = cmd.split()
+    exe = toks[0] if toks else ""
+    script = next((t for t in toks[1:] if t.lower().endswith(SCRIPT_EXT)), None)
+    if script is None and exe.lower().endswith(SCRIPT_EXT):
+        script = exe
+    inline = script is None and bool(re.search(r"[|;&$`]|\bif\b", cmd))
+    return exe, script, inline
+
+
+def exists_exe(exe: str) -> bool:
+    if not exe:
+        return False
+    if "/" in exe or ":" in exe:
+        return Path(exe).exists()
+    return shutil.which(exe) is not None
+
+
+# ── D2 · D4: Python 정적 분석 ────────────────────────────────────────────────
+BROAD = {"Exception", "BaseException"}
+
+
+def _is_broad(h: ast.ExceptHandler) -> bool:
+    t = h.type
+    if t is None:
+        return True
+    names = [t] if not isinstance(t, ast.Tuple) else list(t.elts)
+    return any(isinstance(n, ast.Name) and n.id in BROAD for n in names)
+
+
+def _exit_value(call: ast.Call):
+    f = call.func
+    if isinstance(f, ast.Attribute) and f.attr == "exit" and isinstance(f.value, ast.Name) and f.value.id in ("sys", "os"):
+        if not call.args:
+            return 0
+        a = call.args[0]
+        return a.value if isinstance(a, ast.Constant) else "dynamic"
+    return None
+
+
+def _handler_outcome(h: ast.ExceptHandler, top: bool) -> str:
+    """'raise' | 'nonzero' | 'swallow'. top=True 면 끝까지 흘러내려도 exit 0 이므로 swallow."""
+    for n in ast.walk(ast.Module(body=h.body, type_ignores=[])):
+        if isinstance(n, ast.Raise):
+            return "raise"
+        if isinstance(n, ast.Call):
+            v = _exit_value(n)
+            if v not in (None, 0):
+                return "nonzero"
+    if top:
+        return "swallow"
+    for n in ast.walk(ast.Module(body=h.body, type_ignores=[])):
+        if isinstance(n, (ast.Pass, ast.Continue)):
+            return "swallow"
+        if isinstance(n, ast.Return):
+            v = n.value
+            if v is None or (isinstance(v, ast.Constant) and v.value in (0, None, "", False)) or \
+               (isinstance(v, (ast.Dict, ast.List, ast.Tuple)) and not getattr(v, "keys", getattr(v, "elts", None))):
+                return "swallow"
+        if isinstance(n, ast.Call) and _exit_value(n) == 0:
+            return "swallow"
+    return "other"
+
+
+def _aux_only(body) -> bool:
+    """try 본문이 보조 호출뿐인가: 아무 std 스트림의 reconfigure, 또는 **stderr** 의 write·flush(사망 알림).
+    stdout 쓰기는 hook 의 본업이라 보조가 아니다 (이전 규칙은 stdout 쓰기를 삼키는 hook 을 놓쳤다)."""
+    for st in body:
+        if not (isinstance(st, ast.Expr) and isinstance(st.value, ast.Call)):
+            return False
+        f = st.value.func
+        if not isinstance(f, ast.Attribute):
+            return False
+        target = ast.unparse(f.value)
+        if not ((f.attr == "reconfigure" and "std" in target) or (f.attr in ("write", "flush") and "stderr" in target)):
+            return False
+    return True
+
+
+def analyze_python(path: Path):
+    src = path.read_text(encoding="utf-8", errors="replace")
+    tree = ast.parse(src)
+    top_nodes = set()
+    for node in tree.body:
+        if isinstance(node, ast.If) and "__main__" in ast.unparse(node.test):
+            top_nodes |= {id(n) for n in ast.walk(node)}
+    # main() 의 최상위 try 도 사실상 최상위다
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "main":
+            for st in node.body:
+                if isinstance(st, ast.Try):
+                    top_nodes |= {id(h) for h in st.handlers}
+    swallows = []
+    for tr in ast.walk(tree):
+        if not isinstance(tr, ast.Try) or _aux_only(tr.body):
+            continue   # 사망 알림 쓰기 · 콘솔 인코딩 설정만 감싼 try 는 삼켜도 된다
+        for node in tr.handlers:
+            if not _is_broad(node):
+                continue
+            top = id(node) in top_nodes
+            if _handler_outcome(node, top) == "swallow":
+                swallows.append((node.lineno, "top" if top else "inner"))
+    has_json_deny = '"permissionDecision"' in src or "'permissionDecision'" in src or '"decision"' in src
+    exit2 = any(isinstance(n, ast.Call) and _exit_value(n) == 2 for n in ast.walk(tree)) or \
+        any(isinstance(n, ast.Return) and isinstance(n.value, ast.Constant) and n.value.value == 2 for n in ast.walk(tree))
+    tag = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "TAG" for t in node.targets) \
+           and isinstance(node.value, ast.Constant):
+            tag = node.value.value
+    docstrings = {id(n.body[0].value) for n in ast.walk(tree)
+                  if isinstance(n, (ast.Module, ast.FunctionDef, ast.ClassDef)) and n.body
+                  and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant)}
+    literals = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                and id(n) not in docstrings and len(n.value) >= 20}
+    for n in ast.walk(tree):   # f-string 의 고정 조각도 문구다
+        if isinstance(n, ast.JoinedStr):
+            for v in n.values:
+                if isinstance(v, ast.Constant) and isinstance(v.value, str) and len(v.value) >= 20:
+                    literals.add(v.value)
+    env = set(re.findall(r"""environ(?:\.get)?\(?\[?["'](CLAUDE_[A-Z_]+)""", src))
+    return {"swallows": swallows, "json_deny": has_json_deny, "exit2": exit2, "tag": tag,
+            "literals": literals, "env": env}
+
+
+# ── D3 · D7: transcript 한 번 훑기 ───────────────────────────────────────────
+def scan_transcripts(claude_home: Path):
+    died = Counter()
+    died_ex = {}
+    inj = defaultdict(lambda: [0, 0])
+    files = list((claude_home / "projects").glob("*/*.jsonl"))
+    for f in files:
+        with f.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if '"hook_' not in line:
+                    continue
+                try:
+                    a = json.loads(line).get("attachment")
+                except Exception:
+                    continue
+                if not isinstance(a, dict):
+                    continue
+                if a.get("type") == "hook_non_blocking_error":
+                    k = (a.get("command") or a.get("hookName") or "?")
+                    died[k] += 1
+                    died_ex[k] = (a.get("hookName"), a.get("exitCode"), (a.get("stderr") or "")[:120])
+                elif a.get("type") == "hook_success":
+                    content = a.get("content") or a.get("stdout") or ""
+                    if isinstance(content, str) and content.strip():
+                        k = (a.get("command") or a.get("hookName") or "?")
+                        inj[k][0] += 1
+                        inj[k][1] += len(content)
+    return len(files), died, died_ex, inj
+
+
+# ── D5: 다른 코드가 hook 문구를 복제하나 ─────────────────────────────────────
+def _prose(s: str) -> bool:
+    """문장 조각인가 — 식별자 한 단어('PowerShell', 'subagent_type')는 우연히 겹친다 (첫 실행 36건 중 대부분)."""
+    return len(s.strip()) >= 12 and " " in s.strip()
+
+
+def scan_duplicates(roots, hook_literals, hook_tags):
+    """다른 .py 가 hook 의 태그를 그대로 쓰거나, 차단 문구의 문장 조각을 갖고 있나."""
+    if not hook_literals:
+        return
+    hook_set = {Path(p).resolve() for p in hook_literals}
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and d != "site-packages"]
+            for fn in filenames:
+                if not fn.endswith(".py"):
+                    continue
+                p = Path(dirpath) / fn
+                if p.resolve() in hook_set or p.stat().st_size > 2_000_000:
+                    continue
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore")
+                        tree = ast.parse(p.read_text(encoding="utf-8", errors="replace"))
+                except Exception:
+                    continue
+                lits = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)
+                        and isinstance(n.value, str) and 10 <= len(n.value) <= 200}
+                for hook, hl in hook_literals.items():
+                    tag = hook_tags.get(hook)
+                    hit = next((l for l in lits if tag and l == tag), None) or \
+                        next((l for l in lits if _prose(l) and any(l in h for h in hl)), None)
+                    if hit:
+                        find("D5", "MED", str(p), f"hook `{Path(hook).name}` 의 {'태그' if hit == tag else '문구'}를 복제: "
+                             f"{hit[:60]!r} — 문구가 바뀌면 조용히 0. hook 을 import 하라 (과거 데이터용 예외면 판단)")
+
+
+# ── D8: 환경 ────────────────────────────────────────────────────────────────
+def check_env(hooks):
+    lang = os.environ.get("LANG", "")
+    wc = shutil.which("wc")
+    if wc:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", delete=False) as t:
+            t.write("가나다")
+        try:
+            out = subprocess.run([wc, "-m", t.name], capture_output=True, text=True).stdout.split()
+            n = int(out[0]) if out else -1
+        finally:
+            os.unlink(t.name)
+        if n != 3:
+            find("D8", "MED", "wc -m", f"'가나다'(3자)를 {n} 으로 센다 (LANG={lang!r}) — 문자 수는 Python 이나 LANG=C.UTF-8 로")
+    enc = subprocess.run([sys.executable, "-c", "import sys;print(sys.stdout.encoding)"],
+                         capture_output=True, text=True).stdout.strip()
+    if enc.lower().replace("-", "") not in ("utf8",):
+        find("D8", "MED", "python stdout", f"기본 인코딩 {enc} — 비ASCII 출력에서 크래시 가능. -X utf8 로 돌린다")
+    for h in hooks:
+        if h["event"] == "PreToolUse" and re.search(r"Bash", h["matcher"] or "") and not parse_command(h["command"])[1]:
+            find("D8", "INFO", h["command"][:60], "스크립트가 아닌 Bash PreToolUse hook — 명령 재작성기일 수 있다. "
+                 "Bash 도구 명령줄로 재현 프로브를 돌릴 것 (파일 안 명령은 재작성되지 않는다) · 판단")
+
+
+# ── 실행 ────────────────────────────────────────────────────────────────────
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--claude-home", default=str(Path.home() / ".claude"))
+    ap.add_argument("--projects-root", default=None)
+    a = ap.parse_args()
+    home = Path(a.claude_home)
+    proot = Path(a.projects_root) if a.projects_root else None
+
+    hooks = load_hooks(home, proot)
+    print(f"# harness doctor\nclaude-home={home}  projects-root={proot}\n\n## hook {len(hooks)}개")
+    literals, tags = {}, {}
+    seen_scripts = {}
+    for h in hooks:
+        exe, script, inline = parse_command(h["command"])
+        label = f"[{h['scope']}] {h['event']}({h['matcher'] or '*'}) {Path(script).name if script else h['command'][:50]}"
+        print(f"- {label}")
+        if not exists_exe(exe) and not inline:
+            find("D1", "HIGH", label, f"실행 파일 없음: {exe} — 매번 exit 127")
+        if script and not Path(script).exists():
+            find("D1", "HIGH", label, f"스크립트 없음: {script}")
+            continue
+        if inline:
+            for v in sorted(set(re.findall(r"\$\{?(CLAUDE_[A-Z_]+)", h["command"])) - KNOWN_ENV):
+                find("D6", "MED", label, f"인라인 명령이 ${v} 를 읽는다 — 문서에 없는 변수. hook 입력은 stdin JSON · 판단(실제로 채워지는지 transcript 로 확인)")
+            continue
+        if not script:
+            # 분석 못 한 hook 을 조용히 건너뛰지 않는다 — 진단기 자신의 조용한 실패 (변이 검사에서 발견)
+            find("D0", "INFO", label, "스크립트 경로를 명령에서 찾지 못해 분석하지 않았다 (외부 바이너리면 정상) · 판단")
+            continue
+        sp = Path(script)
+        if sp.suffix != ".py":
+            txt = sp.read_text(encoding="utf-8", errors="replace")
+            for v in sorted(set(re.findall(r"(?:\$env:|\$\{?)(CLAUDE_[A-Z_]+)", txt)) - KNOWN_ENV):
+                find("D6", "MED", label, f"${v} 를 읽는다 — 문서에 없는 변수 · 판단")
+            find("D2", "INFO", label, f"{sp.suffix} 는 정적 분석 안 함 — 실패 시 종료 코드를 사람이 확인 · 판단")
+            continue
+        if sp in seen_scripts:
+            seen_scripts[sp].append(h["scope"])
+            continue
+        seen_scripts[sp] = [h["scope"]]
+        try:
+            r = analyze_python(sp)
+        except SyntaxError as e:
+            find("D2", "HIGH", label, f"파싱 실패 {e}")
+            continue
+        for line, where in r["swallows"]:
+            sev = "HIGH" if where == "top" else "MED"
+            find("D2", sev, f"{sp.name}:{line}", f"넓은 except 가 exit 0 으로 삼킨다 ({'최상위' if where == 'top' else '내부'}) "
+                 f"— 죽어도 hook_non_blocking_error 가 안 남는다. stderr + exit 1 로")
+        can_block = h["event"] in ("PreToolUse", "UserPromptSubmit", "Stop", "SubagentStop", "PostToolUse", "PermissionRequest")
+        if r["json_deny"] and r["exit2"]:
+            find("D4", "MED", sp.name, "deny JSON 과 exit 2 를 함께 쓴다 — 다른 hook 과 계약이 갈린다")
+        if can_block and (r["json_deny"] or r["exit2"]) and not r["tag"]:
+            find("D4", "MED", sp.name, "차단 이유에 고유 태그(TAG 상수)가 없다 — 계기판이 문구로 세게 된다")
+        for v in sorted(r["env"] - KNOWN_ENV):
+            find("D6", "MED", sp.name, f"os.environ[{v!r}] — 문서에 없는 변수 · 판단")
+        if r["json_deny"] or r["exit2"]:
+            literals[str(sp)] = r["literals"]
+            if r["tag"]:
+                tags[str(sp)] = r["tag"]
+    for sp, scopes in seen_scripts.items():
+        if len(scopes) > 1:
+            print(f"  (공유 hook) {sp.name}: {len(scopes)}곳 — {', '.join(scopes)}")
+
+    nfiles, died, died_ex, inj = scan_transcripts(home)
+    print(f"\n## transcript {nfiles}개")
+    print(f"- hook_non_blocking_error {sum(died.values())}건")
+    for k, n in died.most_common():
+        hn, ec, err = died_ex[k]
+        find("D3", "MED", f"{hn} {str(k)[:50]}", f"{n}회 죽음 (exit={ec}) {err}")
+    if not died:
+        find("D3", "INFO", "transcripts", "기록된 hook 죽음 0건 — D2 의 삼킴이 있으면 '안 죽음' 과 '안 보임' 을 구분할 수 없다 · 판단")
+    print("- hook_success 주입 (상위 10, 횟수 · 평균 글자):")
+    for k, (n, total) in sorted(inj.items(), key=lambda kv: -kv[1][1])[:10]:
+        print(f"    {n:5}  avg {total // max(n, 1):6}  {str(k)[:70]}")
+
+    roots = [home / "hooks"] + ([proot] if proot else [])
+    scan_duplicates(roots, literals, tags)
+    check_env(hooks)
+
+    print(f"\n## 발견 {len(findings)}건")
+    sev_order = {"HIGH": 0, "MED": 1, "INFO": 2}
+    for c, s, t, e in sorted(findings, key=lambda x: (sev_order[x[1]], x[0])):
+        print(f"- {s:4} {c} {t}\n      {e}")
+    print("\n" + " · ".join(f"{k}={v}" for k, v in sorted(Counter(f[1] for f in findings).items())))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

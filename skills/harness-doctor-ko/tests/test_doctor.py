@@ -1,0 +1,104 @@
+"""harness_doctor 시험 — 실제로 나왔던 결함 모양을 fixture 로 만들고, 잡아야 할 것과 잡으면 안 되는 것을 본다.
+인자1 = 시험할 doctor 경로 (기본: ../scripts/harness_doctor.py — 변이본도 같은 시험으로 돌린다)."""
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+DOCTOR = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent.parent / "scripts" / "harness_doctor.py"
+tmp = Path(tempfile.mkdtemp(prefix="doctor_"))
+home, proot = tmp / "claude", tmp / "projects"
+hooks = home / "hooks"
+for d in (hooks, home / "projects" / "p", proot / "proj" / ".claude", proot / "proj" / "tools"):
+    d.mkdir(parents=True)
+PY = sys.executable.replace("\\", "/")
+H = hooks.as_posix()
+
+files = {
+    # 고치기 전 hook 모양: 최상위 except 가 exit 0
+    "old_swallow.py": 'import sys, json\n\ndef main():\n    json.load(sys.stdin)\n    return 0\n\nif __name__ == "__main__":\n    try:\n        sys.exit(main())\n    except Exception:\n        sys.exit(0)\n',
+    # 입력 읽기를 내부 함수가 {} 로 삼키는 모양
+    "inner_swallow.py": 'import sys, json\n\ndef _safe_load():\n    try:\n        return json.loads(sys.stdin.read())\n    except Exception:\n        return {}\n\ndef main():\n    _safe_load()\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n',
+    # 고친 뒤 모양: reconfigure/stderr 쓰기만 삼키고 죽음은 exit 1
+    "clean.py": 'import sys, json\nTAG = "[clean]"\nif hasattr(sys.stdout, "reconfigure"):\n    try:\n        sys.stdout.reconfigure(encoding="utf-8")\n    except Exception:\n        pass\n\ndef main():\n    json.load(sys.stdin)\n    return 0\n\nif __name__ == "__main__":\n    try:\n        sys.exit(main())\n    except Exception as e:\n        try:\n            sys.stderr.write(f"{TAG} crashed: {e}")\n        except Exception:\n            pass\n        sys.exit(1)\n',
+    # 본업(stdout 쓰기)을 pass 로 삼키는 모양
+    "stdout_swallow.py": 'import sys\nPROMPT = "x"\n\ndef main():\n    try:\n        sys.stdout.buffer.write(PROMPT.encode("utf-8"))\n    except Exception:\n        pass\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n',
+    # 계약이 섞인 차단 hook, 태그 없음
+    "mixed.py": 'import sys, json\n\ndef main():\n    print(json.dumps({"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "general-purpose subagent 호출 시 model 이 필수입니다"}}))\n    return 2\n\nif __name__ == "__main__":\n    sys.exit(main())\n',
+    # sys.exit(2) 로 막는 hook (return 2 와 다른 형태)
+    "exit2.py":'import sys, json\nTAG = "[exit2]"\n\ndef main():\n    print(json.dumps({"hookSpecificOutput": {"permissionDecision": "deny"}}))\n\nif __name__ == "__main__":\n    main()\n    sys.exit(2)\n',
+    # 태그 있는 차단 hook — 계기판이 문구를 복제할 대상
+    "tagged.py": 'import sys, json\nTAG = "[tagged-block]"\nREASON = f"{TAG} 이 명령은 쓴 대로 실행되지 않는다 — 다시 써라"\n\ndef main():\n    print(json.dumps({"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": REASON}}))\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n',
+}
+for n, s in files.items():
+    (hooks / n).write_text(s, encoding="utf-8")
+
+settings = {"hooks": {
+    "SessionStart": [{"matcher": "", "hooks": [
+        {"type": "command", "command": f"{PY} {H}/old_swallow.py"},
+        {"type": "command", "command": f'{PY} "{H}/clean.py"'},          # 따옴표 경로
+        {"type": "command", "command": f"C:/nope/python.exe {H}/clean.py"},  # 없는 실행 파일
+        {"type": "command", "command": f"{PY} {H}/stdout_swallow.py"},
+    ]}],
+    "PreToolUse": [
+        {"matcher": "Agent", "hooks": [{"type": "command", "command": f"{PY} {H}/inner_swallow.py"},
+                                       {"type": "command", "command": f"{PY} {H}/mixed.py"}]},
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": f"{PY} {H}/tagged.py"},
+                                      {"type": "command", "command": f"{PY} {H}/exit2.py"}]},
+    ],
+}}
+(home / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+proj = {"hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [
+    {"type": "command", "command": 'F=$(echo "$CLAUDE_TOOL_INPUT" | head -1); [ -n "$F" ] && echo x'},
+    {"type": "command", "command": 'cd "$CLAUDE_PROJECT_DIR" && echo ok'},
+]}]}}
+(proot / "proj" / ".claude" / "settings.json").write_text(json.dumps(proj), encoding="utf-8")
+(proot / "proj" / "tools" / "dash.py").write_text('BLOCKED = "이 명령은 쓴 대로 실행되지 않는다"\n', encoding="utf-8")
+(proot / "proj" / "tools" / "dash_ident.py").write_text('KEY = "permissionDecisionReason"\nNAME = "subagent_type_field"\n', encoding="utf-8")
+(proot / "proj" / "tools" / "dash_tag.py").write_text('T = "[tagged-block]"\n', encoding="utf-8")
+(home / "projects" / "p" / "s.jsonl").write_text(json.dumps({"type": "attachment", "attachment": {
+    "type": "hook_non_blocking_error", "hookName": "PreToolUse:Bash", "exitCode": 1,
+    "stderr": "boom", "command": f"{PY} {H}/x.py"}}) + "\n", encoding="utf-8")
+
+p = subprocess.run([sys.executable, "-X", "utf8", str(DOCTOR), "--claude-home", str(home), "--projects-root", str(proot)],
+                   capture_output=True, text=True, encoding="utf-8")
+out = p.stdout
+lines = [l for l in out.splitlines() if l.startswith("- ") and (" D" in l[:12])]
+
+
+def has(check, needle):
+    return any(f" {check} " in l and needle in l for l in lines)
+
+
+CASES = [
+    ("D2 HIGH 최상위 삼킴 (고치기 전 모양)", has("D2", "old_swallow.py") and any("HIGH D2 old_swallow.py" in l for l in lines)),
+    ("D2 MED 내부 삼킴 (_safe_load → {})", any("MED  D2 inner_swallow.py" in l for l in lines)),
+    ("D2 고친 모양은 안 잡힘 (보조 try 제외)", not has("D2", "clean.py")),
+    ("D2 본업 stdout 쓰기를 삼킴 (main 최상위 try)", any("HIGH D2 stdout_swallow.py" in l for l in lines)),
+    ("D1 없는 실행 파일", has("D1", "clean.py") or any("D1" in l for l in lines)),
+    ("따옴표 경로 hook 도 분석됨 (clean.py 두 줄 · 건너뜀 없음)",
+     sum(l.startswith("- [") and "SessionStart(*) clean.py" in l for l in out.splitlines()) == 2
+     and not any(" D0 " in l for l in lines)),
+    ("D4 deny JSON + exit 2 혼용 (return 2)", has("D4", "mixed.py") and "함께" in out),
+    ("D4 deny JSON + exit 2 혼용 (sys.exit(2))", has("D4", "exit2.py")),
+    ("D4 태그 없는 차단", "태그(TAG 상수)가 없다" in out),
+    ("D4 태그 있는 차단은 안 잡힘", not has("D4", "tagged.py")),
+    ("D5 계기판이 문장 조각 복제", has("D5", "dash.py")),
+    ("D5 태그 그대로 복제", has("D5", "dash_tag.py")),
+    ("D5 식별자 한 단어는 안 잡힘", not has("D5", "dash_ident.py")),
+    ("D6 $CLAUDE_TOOL_INPUT", "CLAUDE_TOOL_INPUT" in out and any(" D6 " in l for l in lines)),
+    ("D6 문서에 있는 $CLAUDE_PROJECT_DIR 은 안 잡힘", "$CLAUDE_PROJECT_DIR 를 읽는다" not in out),  # 목록 줄의 명령 문자열이 아니라 발견 문구로 판정
+    ("D3 사망 이력", has("D3", "PreToolUse:Bash")),
+    ("exit 0 (조사형)", p.returncode == 0),
+]
+fail = 0
+for name, ok in CASES:
+    fail += not ok
+    print(f"{'PASS' if ok else 'FAIL'}  {name}")
+if fail:
+    print("\n--- doctor 출력 ---\n" + out[-3000:] + p.stderr[-1000:])
+shutil.rmtree(tmp, ignore_errors=True)
+print(f"\n{len(CASES) - fail}/{len(CASES)} passed")
+sys.exit(3 if fail else 0)

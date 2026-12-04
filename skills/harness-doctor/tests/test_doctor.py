@@ -1,0 +1,104 @@
+"""harness_doctor tests — fixtures shaped like defects that actually occurred: what must be caught and what must not.
+Arg 1 = the doctor to test (default: ../scripts/harness_doctor.py — mutants run through the same tests)."""
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+DOCTOR = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent.parent / "scripts" / "harness_doctor.py"
+tmp = Path(tempfile.mkdtemp(prefix="doctor_"))
+home, proot = tmp / "claude", tmp / "projects"
+hooks = home / "hooks"
+for d in (hooks, home / "projects" / "p", proot / "proj" / ".claude", proot / "proj" / "tools"):
+    d.mkdir(parents=True)
+PY = sys.executable.replace("\\", "/")
+H = hooks.as_posix()
+
+files = {
+    # the shape before the fix: a top-level except that exits 0
+    "old_swallow.py": 'import sys, json\n\ndef main():\n    json.load(sys.stdin)\n    return 0\n\nif __name__ == "__main__":\n    try:\n        sys.exit(main())\n    except Exception:\n        sys.exit(0)\n',
+    # an inner helper that swallows the input read into {}
+    "inner_swallow.py": 'import sys, json\n\ndef _safe_load():\n    try:\n        return json.loads(sys.stdin.read())\n    except Exception:\n        return {}\n\ndef main():\n    _safe_load()\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n',
+    # the shape after the fix: only reconfigure / stderr writes swallowed, death is exit 1
+    "clean.py": 'import sys, json\nTAG = "[clean]"\nif hasattr(sys.stdout, "reconfigure"):\n    try:\n        sys.stdout.reconfigure(encoding="utf-8")\n    except Exception:\n        pass\n\ndef main():\n    json.load(sys.stdin)\n    return 0\n\nif __name__ == "__main__":\n    try:\n        sys.exit(main())\n    except Exception as e:\n        try:\n            sys.stderr.write(f"{TAG} crashed: {e}")\n        except Exception:\n            pass\n        sys.exit(1)\n',
+    # swallowing the real work (a stdout write) with pass
+    "stdout_swallow.py": 'import sys\nPROMPT = "x"\n\ndef main():\n    try:\n        sys.stdout.buffer.write(PROMPT.encode("utf-8"))\n    except Exception:\n        pass\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n',
+    # a blocking hook with a mixed contract and no tag
+    "mixed.py": 'import sys, json\n\ndef main():\n    print(json.dumps({"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "a general-purpose subagent call needs a model parameter"}}))\n    return 2\n\nif __name__ == "__main__":\n    sys.exit(main())\n',
+    # a hook that blocks with sys.exit(2) (a different shape from return 2)
+    "exit2.py": 'import sys, json\nTAG = "[exit2]"\n\ndef main():\n    print(json.dumps({"hookSpecificOutput": {"permissionDecision": "deny"}}))\n\nif __name__ == "__main__":\n    main()\n    sys.exit(2)\n',
+    # a tagged blocking hook — the one a dashboard will copy wording from
+    "tagged.py": 'import sys, json\nTAG = "[tagged-block]"\nREASON = f"{TAG} this command will not run as written — rewrite it"\n\ndef main():\n    print(json.dumps({"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": REASON}}))\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n',
+}
+for n, s in files.items():
+    (hooks / n).write_text(s, encoding="utf-8")
+
+settings = {"hooks": {
+    "SessionStart": [{"matcher": "", "hooks": [
+        {"type": "command", "command": f"{PY} {H}/old_swallow.py"},
+        {"type": "command", "command": f'{PY} "{H}/clean.py"'},          # quoted path
+        {"type": "command", "command": f"C:/nope/python.exe {H}/clean.py"},  # missing interpreter
+        {"type": "command", "command": f"{PY} {H}/stdout_swallow.py"},
+    ]}],
+    "PreToolUse": [
+        {"matcher": "Agent", "hooks": [{"type": "command", "command": f"{PY} {H}/inner_swallow.py"},
+                                       {"type": "command", "command": f"{PY} {H}/mixed.py"}]},
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": f"{PY} {H}/tagged.py"},
+                                      {"type": "command", "command": f"{PY} {H}/exit2.py"}]},
+    ],
+}}
+(home / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+proj = {"hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [
+    {"type": "command", "command": 'F=$(echo "$CLAUDE_TOOL_INPUT" | head -1); [ -n "$F" ] && echo x'},
+    {"type": "command", "command": 'cd "$CLAUDE_PROJECT_DIR" && echo ok'},
+]}]}}
+(proot / "proj" / ".claude" / "settings.json").write_text(json.dumps(proj), encoding="utf-8")
+(proot / "proj" / "tools" / "dash.py").write_text('BLOCKED = "this command will not run as written"\n', encoding="utf-8")
+(proot / "proj" / "tools" / "dash_ident.py").write_text('KEY = "permissionDecisionReason"\nNAME = "subagent_type_field"\n', encoding="utf-8")
+(proot / "proj" / "tools" / "dash_tag.py").write_text('T = "[tagged-block]"\n', encoding="utf-8")
+(home / "projects" / "p" / "s.jsonl").write_text(json.dumps({"type": "attachment", "attachment": {
+    "type": "hook_non_blocking_error", "hookName": "PreToolUse:Bash", "exitCode": 1,
+    "stderr": "boom", "command": f"{PY} {H}/x.py"}}) + "\n", encoding="utf-8")
+
+p = subprocess.run([sys.executable, "-X", "utf8", str(DOCTOR), "--claude-home", str(home), "--projects-root", str(proot)],
+                   capture_output=True, text=True, encoding="utf-8")
+out = p.stdout
+lines = [l for l in out.splitlines() if l.startswith("- ") and (" D" in l[:12])]
+
+
+def has(check, needle):
+    return any(f" {check} " in l and needle in l for l in lines)
+
+
+CASES = [
+    ("D2 HIGH top-level swallow (shape before the fix)", has("D2", "old_swallow.py") and any("HIGH D2 old_swallow.py" in l for l in lines)),
+    ("D2 MED inner swallow (_safe_load → {})", any("MED  D2 inner_swallow.py" in l for l in lines)),
+    ("D2 the fixed shape is not caught (auxiliary try excluded)", not has("D2", "clean.py")),
+    ("D2 swallowing the real stdout write (top-level try in main)", any("HIGH D2 stdout_swallow.py" in l for l in lines)),
+    ("D1 missing interpreter", has("D1", "clean.py") or any("D1" in l for l in lines)),
+    ("a quoted-path hook is analyzed too (two clean.py lines · nothing skipped)",
+     sum(l.startswith("- [") and "SessionStart(*) clean.py" in l for l in out.splitlines()) == 2
+     and not any(" D0 " in l for l in lines)),
+    ("D4 deny JSON mixed with exit 2 (return 2)", has("D4", "mixed.py") and "together" in out),
+    ("D4 deny JSON mixed with exit 2 (sys.exit(2))", has("D4", "exit2.py")),
+    ("D4 block without a tag", "no unique tag (TAG constant)" in out),
+    ("D4 a tagged block is not caught", not has("D4", "tagged.py")),
+    ("D5 a dashboard copies a sentence fragment", has("D5", "dash.py")),
+    ("D5 the tag copied verbatim", has("D5", "dash_tag.py")),
+    ("D5 a single identifier is not caught", not has("D5", "dash_ident.py")),
+    ("D6 $CLAUDE_TOOL_INPUT", "CLAUDE_TOOL_INPUT" in out and any(" D6 " in l for l in lines)),
+    ("D6 documented $CLAUDE_PROJECT_DIR is not caught", "reads $CLAUDE_PROJECT_DIR" not in out),  # judged on the finding text, not the command in the hook list
+    ("D3 death history", has("D3", "PreToolUse:Bash")),
+    ("exit 0 (survey-type)", p.returncode == 0),
+]
+fail = 0
+for name, ok in CASES:
+    fail += not ok
+    print(f"{'PASS' if ok else 'FAIL'}  {name}")
+if fail:
+    print("\n--- doctor output ---\n" + out[-3000:] + p.stderr[-1000:])
+shutil.rmtree(tmp, ignore_errors=True)
+print(f"\n{len(CASES) - fail}/{len(CASES)} passed")
+sys.exit(3 if fail else 0)
