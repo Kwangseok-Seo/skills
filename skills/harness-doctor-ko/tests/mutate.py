@@ -14,10 +14,14 @@ MUTANTS = {
     "따옴표 경로 처리 끔":            ('toks = shlex.split(cmd.replace("\\\\", "/"), posix=True)', 'toks = cmd.split()'),
     "문서 변수 허용 목록 비움":        ('KNOWN_ENV = {"CLAUDE_PROJECT_DIR", "CLAUDE_ENV_FILE", "CLAUDE_PLUGIN_ROOT", "CLAUDE_CODE_REMOTE"}', "KNOWN_ENV = set()"),
     "exit 2 감지 끔":               ("_exit_value(n) == 2 for n in ast.walk(tree)) or \\", "False for n in ast.walk(tree)) or \\"),
-    "~ 풀기 끔": ("        script = os.path.expanduser(script)\n", "        script = script\n"),
-    "settings env 무시": ('h["env"] = scope_env["global"] | scope_env[h["scope"]]', 'h["env"] = set()'),
-    "한 프로젝트 env 를 모든 프로젝트에 적용": ('h["env"] = scope_env["global"] | scope_env[h["scope"]]', 'h["env"] = set().union(*scope_env.values())'),
+    "~ 풀기 끔": ("script = os.path.expanduser(expand_vars(script, env or {}))", "script = expand_vars(script, env or {})"),
+    "settings env 무시": ('h["env"] = set(env)', 'h["env"] = set()'),
+    "한 프로젝트 env 를 모든 프로젝트에 적용": ('env = scope_env["global"] | scope_env[h["scope"]]', 'env = {k: v for e in scope_env.values() for k, v in e.items()}'),
     "공유 스크립트를 등록처 하나만 정의해도 면제": ('py_env[sp][1] &= h["env"]', 'py_env[sp][1] |= h["env"]'),
+    "프로젝트 hook 에 프로젝트 폴더를 안 줌": ('h["vars"]["CLAUDE_PROJECT_DIR"] = str(roots[h["scope"]])', "pass"),
+    "경로를 풀 때 settings env 를 안 씀": (' | {k: str(v) for k, v in env.items()}', ""),
+    "전역 hook 이 진단기 자신의 CLAUDE_PROJECT_DIR 를 물려받음": ('if k != "CLAUDE_PROJECT_DIR"', "if True"),
+    "풀 수 없는 경로를 '없음'(D1)으로 보고": ("if unresolved and not inline:", "if False:"),
 }
 bad = 0
 for label, (a, b) in MUTANTS.items():

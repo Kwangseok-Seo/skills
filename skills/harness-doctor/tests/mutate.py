@@ -14,10 +14,14 @@ MUTANTS = {
     "quoted-path handling off":              ('toks = shlex.split(cmd.replace("\\\\", "/"), posix=True)', 'toks = cmd.split()'),
     "documented-variable list emptied":      ('KNOWN_ENV = {"CLAUDE_PROJECT_DIR", "CLAUDE_ENV_FILE", "CLAUDE_PLUGIN_ROOT", "CLAUDE_CODE_REMOTE"}', "KNOWN_ENV = set()"),
     "exit 2 detection off":                  ("_exit_value(n) == 2 for n in ast.walk(tree)) or \\", "False for n in ast.walk(tree)) or \\"),
-    "~ expansion off": ("        script = os.path.expanduser(script)\n", "        script = script\n"),
-    "settings env ignored": ('h["env"] = scope_env["global"] | scope_env[h["scope"]]', 'h["env"] = set()'),
-    "one project's env applied to every project": ('h["env"] = scope_env["global"] | scope_env[h["scope"]]', 'h["env"] = set().union(*scope_env.values())'),
+    "~ expansion off": ("script = os.path.expanduser(expand_vars(script, env or {}))", "script = expand_vars(script, env or {})"),
+    "settings env ignored": ('h["env"] = set(env)', 'h["env"] = set()'),
+    "one project's env applied to every project": ('env = scope_env["global"] | scope_env[h["scope"]]', 'env = {k: v for e in scope_env.values() for k, v in e.items()}'),
     "shared script exempt if any registration defines it": ('py_env[sp][1] &= h["env"]', 'py_env[sp][1] |= h["env"]'),
+    "project dir not given to project hooks": ('h["vars"]["CLAUDE_PROJECT_DIR"] = str(roots[h["scope"]])', "pass"),
+    "settings env not used to expand paths": (' | {k: str(v) for k, v in env.items()}', ""),
+    "global hooks inherit the doctor's own CLAUDE_PROJECT_DIR": ('if k != "CLAUDE_PROJECT_DIR"', "if True"),
+    "unresolved path reported as missing (D1)": ("if unresolved and not inline:", "if False:"),
 }
 bad = 0
 for label, (a, b) in MUTANTS.items():
