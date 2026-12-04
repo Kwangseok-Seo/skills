@@ -34,6 +34,10 @@ from pathlib import Path
 
 # Claude Code 가 hook 프로세스에 주는 것으로 문서에서 확인된 변수 (그 밖은 '확인 안 됨' — 판단)
 KNOWN_ENV = {"CLAUDE_PROJECT_DIR", "CLAUDE_ENV_FILE", "CLAUDE_PLUGIN_ROOT", "CLAUDE_CODE_REMOTE"}
+# 이벤트별로 hook 의 죽음이 transcript 에 남는지 — claude -p 로 측정 (Claude Code 2.1.336, Windows 와 macOS).
+# 실행 중에 물어볼 수 없다: hook 을 실제로 죽여 봐야만 안다. 두 집합 어디에도 없는 이벤트는 재지 않았다.
+DEATH_RECORDED = {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"}
+DEATH_UNRECORDED = {"SessionEnd", "InstructionsLoaded"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "Sessions", "out", "data", "target", "dist", "build"}
 findings: list[tuple[str, str, str, str]] = []  # (id, severity, target, evidence)
 
@@ -380,6 +384,12 @@ def main():
     for sp, (reads, allowed) in py_env.items():
         for v in sorted(reads - KNOWN_ENV - allowed):
             find("D6", "MED", sp.name, f"os.environ[{v!r}] — 문서에 없는 변수 · 판단")
+    # 기록된다고 잰 이벤트가 아니면 전부 메모를 단다 — '기록된 사망 0건' 이 그 이벤트까지 덮는 것으로 읽히지 않게
+    for ev, n in sorted(Counter(h["event"] for h in hooks).items()):
+        if ev in DEATH_UNRECORDED:
+            find("D3", "INFO", f"{ev} · 기록 안 됨", f"hook {n}개. 이 이벤트에서 죽으면 transcript 에 아무것도 안 남는다 — hook_non_blocking_error 도, hook_success 도 — 그래서 D3 · D7 이 못 본다. hook 이 직접 쓰는 로그 파일이 유일한 통로다 · 판단")
+        elif ev not in DEATH_RECORDED:
+            find("D3", "INFO", f"{ev} · 측정 안 함", f"hook {n}개. 이 이벤트에서 죽으면 기록되는지 재지 않았다 — 사망 0건을 믿기 전에 SKILL.md 의 D2 · D3 실험을 돌린다 · 판단")
     for sp, scopes in seen_scripts.items():
         if len(scopes) > 1:
             print(f"  (공유 hook) {sp.name}: {len(scopes)}곳 — {', '.join(scopes)}")
@@ -391,7 +401,7 @@ def main():
         hn, ec, err = died_ex[k]
         find("D3", "MED", f"{hn} {str(k)[:50]}", f"{n}회 죽음 (exit={ec}) {err}")
     if not died:
-        find("D3", "INFO", "transcripts", "기록된 hook 죽음 0건 — D2 의 삼킴이 있으면 '안 죽음' 과 '안 보임' 을 구분할 수 없다. InstructionsLoaded hook 의 죽음은 아예 기록되지 않는다 · 판단")
+        find("D3", "INFO", "transcripts", f"기록된 hook 죽음 0건 — D2 의 삼킴이 있으면 '안 죽음' 과 '안 보임' 을 구분할 수 없다. {', '.join(sorted(DEATH_UNRECORDED))} 의 죽음은 아예 기록되지 않는다 · 판단")
     print("- hook_success 주입 (상위 10, 횟수 · 평균 글자):")
     for k, (n, total) in sorted(inj.items(), key=lambda kv: -kv[1][1])[:10]:
         print(f"    {n:5}  avg {total // max(n, 1):6}  {str(k)[:70]}")

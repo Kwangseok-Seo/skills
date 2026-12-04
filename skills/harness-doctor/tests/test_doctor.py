@@ -51,6 +51,9 @@ settings = {"env": {"CLAUDE_CONTEXT_WINDOW": "1000000", "HOOKS_DIR": H}, "hooks"
         {"type": "command", "command": f'{PY} "${{HOOKS_DIR}}/envdir_swallow.py"'},
         {"type": "command", "command": f'{PY} "$CLAUDE_PROJECT_DIR"/hooks_p/proj_rel.py'},
     ]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": f"{PY} {H}/clean.py"}]}],
+    "InstructionsLoaded": [{"hooks": [{"type": "command", "command": f"{PY} {H}/clean.py"}]}],
+    "PreCompact": [{"hooks": [{"type": "command", "command": f"{PY} {H}/clean.py"}]}],
     "PreToolUse": [
         {"matcher": "Agent", "hooks": [{"type": "command", "command": f"{PY} {H}/inner_swallow.py"},
                                        {"type": "command", "command": f"{PY} {H}/mixed.py"}]},
@@ -121,6 +124,9 @@ CASES = [
     ("$HOME in a path resolves from the environment", not has("D1", "home_swallow.py") and any("HIGH D2 home_swallow.py" in l for l in lines)),
     ("${VAR} from the settings env resolves in a path", not has("D1", "envdir_swallow.py") and any("HIGH D2 envdir_swallow.py" in l for l in lines)),
     ("a global hook's $CLAUDE_PROJECT_DIR path is D0 (unresolved), not D1", has("D0", "proj_rel.py") and not has("D1", "proj_rel.py")),
+    ("D3 a SessionEnd / InstructionsLoaded hook is flagged: its death is never recorded", has("D3", "SessionEnd · not recorded") and has("D3", "InstructionsLoaded · not recorded")),
+    ("D3 an unmeasured event (PreCompact) is flagged as not measured", has("D3", "PreCompact · not measured")),
+    ("D3 a measured, recorded event (PreToolUse) gets no note", not any(" D3 " in l and l.split(" D3 ", 1)[1].startswith("PreToolUse ·") for l in lines)),
     ("D3 death history", has("D3", "PreToolUse:Bash")),
     ("exit 0 (survey-type)", p.returncode == 0),
 ]

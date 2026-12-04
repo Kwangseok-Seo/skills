@@ -36,7 +36,7 @@ Do not close a `judge` finding from docs or a guess. Run whichever experiment fi
 | Question | Experiment | Verdict |
 |---|---|---|
 | Is the environment variable a hook reads actually set (D6) | Attach a temporary `PostToolUse` hook to the matcher of a tool this session has, e.g. `Read` (command below the table) → call that tool once → find the `[probe-env]` line in the transcript's `hook_success` attachment | `len=0` means that hook has never worked |
-| Is a hook's death recorded (D2 · D3) | Attach two temporary hooks: one that `exit 1`s and one with a missing interpreter → look for `hook_non_blocking_error` in the transcript | If recorded, removing the swallow is enough |
+| Is a hook's death recorded (D2 · D3) | On **the event the hook uses**, attach two temporary hooks: one that `exit 1`s and one with a missing interpreter → look for `hook_non_blocking_error` in the transcript. CHECKS.md lists the events already measured | If recorded, removing the swallow is enough. If the event leaves nothing (SessionEnd · InstructionsLoaded), the hook has to write its own log |
 | Does a command-rewriting hook change results (D8) | Run the same search as typed on the Bash tool command line, and through the original binary's path (e.g. `/usr/bin/grep`), and compare | If they differ, the rewriter changes results silently |
 | Is SessionStart output visible to the user | Ask the user to open a new session in the target repository and paste the screen and the first reply | SessionStart cannot be re-fired inside the current session |
 

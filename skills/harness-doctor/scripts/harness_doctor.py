@@ -34,6 +34,10 @@ from pathlib import Path
 
 # Variables Claude Code is documented to give a hook process (anything else is 'unverified' — judge)
 KNOWN_ENV = {"CLAUDE_PROJECT_DIR", "CLAUDE_ENV_FILE", "CLAUDE_PLUGIN_ROOT", "CLAUDE_CODE_REMOTE"}
+# Whether a hook's death on an event reaches the transcript — measured with claude -p (Claude Code 2.1.336, Windows and macOS).
+# Not asked at run time: the only way to know is to make a hook die. Events in neither set have not been measured.
+DEATH_RECORDED = {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"}
+DEATH_UNRECORDED = {"SessionEnd", "InstructionsLoaded"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "Sessions", "out", "data", "target", "dist", "build"}
 findings: list[tuple[str, str, str, str]] = []  # (id, severity, target, evidence)
 
@@ -380,6 +384,12 @@ def main():
     for sp, (reads, allowed) in py_env.items():
         for v in sorted(reads - KNOWN_ENV - allowed):
             find("D6", "MED", sp.name, f"os.environ[{v!r}] — not a documented variable · judge")
+    # every event not measured as recorded gets a note, so '0 recorded deaths' is never read as covering it
+    for ev, n in sorted(Counter(h["event"] for h in hooks).items()):
+        if ev in DEATH_UNRECORDED:
+            find("D3", "INFO", f"{ev} · not recorded", f"{n} hook(s). A death on this event leaves nothing in the transcript — no hook_non_blocking_error, and no hook_success either — so D3 and D7 cannot see it. The hook's own log file is the only channel · judge")
+        elif ev not in DEATH_RECORDED:
+            find("D3", "INFO", f"{ev} · not measured", f"{n} hook(s). Whether a death on this event is recorded has not been measured — run the D2 · D3 experiment in SKILL.md before trusting 0 deaths · judge")
     for sp, scopes in seen_scripts.items():
         if len(scopes) > 1:
             print(f"  (shared hook) {sp.name}: {len(scopes)} places — {', '.join(scopes)}")
@@ -391,7 +401,7 @@ def main():
         hn, ec, err = died_ex[k]
         find("D3", "MED", f"{hn} {str(k)[:50]}", f"died {n} times (exit={ec}) {err}")
     if not died:
-        find("D3", "INFO", "transcripts", "0 recorded hook deaths — with a D2 swallow, 'never died' and 'died unseen' look the same. InstructionsLoaded hook deaths are never recorded · judge")
+        find("D3", "INFO", "transcripts", f"0 recorded hook deaths — with a D2 swallow, 'never died' and 'died unseen' look the same. Deaths on {', '.join(sorted(DEATH_UNRECORDED))} are never recorded · judge")
     print("- hook_success injections (top 10, count · average characters):")
     for k, (n, total) in sorted(inj.items(), key=lambda kv: -kv[1][1])[:10]:
         print(f"    {n:5}  avg {total // max(n, 1):6}  {str(k)[:70]}")

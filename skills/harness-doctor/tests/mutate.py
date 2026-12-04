@@ -22,6 +22,8 @@ MUTANTS = {
     "settings env not used to expand paths": (' | {k: str(v) for k, v in env.items()}', ""),
     "global hooks inherit the doctor's own CLAUDE_PROJECT_DIR": ('if k != "CLAUDE_PROJECT_DIR"', "if True"),
     "unresolved path reported as missing (D1)": ("if unresolved and not inline:", "if False:"),
+    "unrecorded events treated as unmeasured": ('DEATH_UNRECORDED = {"SessionEnd", "InstructionsLoaded"}', "DEATH_UNRECORDED = set()"),
+    "unmeasured events assumed recorded": ("elif ev not in DEATH_RECORDED:", "elif False:"),
 }
 bad = 0
 for label, (a, b) in MUTANTS.items():

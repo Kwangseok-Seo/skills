@@ -51,6 +51,9 @@ settings = {"env": {"CLAUDE_CONTEXT_WINDOW": "1000000", "HOOKS_DIR": H}, "hooks"
         {"type": "command", "command": f'{PY} "${{HOOKS_DIR}}/envdir_swallow.py"'},
         {"type": "command", "command": f'{PY} "$CLAUDE_PROJECT_DIR"/hooks_p/proj_rel.py'},
     ]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": f"{PY} {H}/clean.py"}]}],
+    "InstructionsLoaded": [{"hooks": [{"type": "command", "command": f"{PY} {H}/clean.py"}]}],
+    "PreCompact": [{"hooks": [{"type": "command", "command": f"{PY} {H}/clean.py"}]}],
     "PreToolUse": [
         {"matcher": "Agent", "hooks": [{"type": "command", "command": f"{PY} {H}/inner_swallow.py"},
                                        {"type": "command", "command": f"{PY} {H}/mixed.py"}]},
@@ -121,6 +124,9 @@ CASES = [
     ("경로의 $HOME 은 환경에서 푼다", not has("D1", "home_swallow.py") and any("HIGH D2 home_swallow.py" in l for l in lines)),
     ("settings env 의 ${VAR} 를 경로에서 푼다", not has("D1", "envdir_swallow.py") and any("HIGH D2 envdir_swallow.py" in l for l in lines)),
     ("전역 hook 의 $CLAUDE_PROJECT_DIR 경로는 D1 이 아니라 D0 (풀 수 없음)", has("D0", "proj_rel.py") and not has("D1", "proj_rel.py")),
+    ("D3 SessionEnd / InstructionsLoaded hook 은 표시: 죽어도 기록이 안 남는다", has("D3", "SessionEnd · 기록 안 됨") and has("D3", "InstructionsLoaded · 기록 안 됨")),
+    ("D3 재지 않은 이벤트(PreCompact)는 '측정 안 함' 으로 표시", has("D3", "PreCompact · 측정 안 함")),
+    ("D3 기록된다고 잰 이벤트(PreToolUse)에는 메모 없음", not any(" D3 " in l and l.split(" D3 ", 1)[1].startswith("PreToolUse ·") for l in lines)),
     ("D3 사망 이력", has("D3", "PreToolUse:Bash")),
     ("exit 0 (조사형)", p.returncode == 0),
 ]
