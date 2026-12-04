@@ -34,6 +34,21 @@ files = {
     "tagged.py": 'import sys, json\nTAG = "[tagged-block]"\nREASON = f"{TAG} 이 명령은 쓴 대로 실행되지 않는다 — 다시 써라"\n\ndef main():\n    print(json.dumps({"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": REASON}}))\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n',
     "tilde_swallow.py": 'import sys, json\n\ndef main():\n    json.load(sys.stdin)\n    return 0\n\nif __name__ == "__main__":\n    try:\n        sys.exit(main())\n    except Exception:\n        sys.exit(0)\n',
     "shared_env.py": 'import os, sys\nos.environ.get("CLAUDE_PROJ_ONLY")\nsys.exit(0)\n',
+    # main() keeps working after a handled failure (the macOS report's first shape)
+    "continue_hook.py": 'import sys, json\n\ndef main():\n    raw = sys.stdin.read()\n    try:\n        payload, parsed = json.loads(raw), True\n'
+                        '    except Exception:\n        payload, parsed = raw[:200], False\n    sys.stderr.write(str(parsed))\n    return 0\n\n'
+                        'if __name__ == "__main__":\n    sys.exit(main())\n',
+    # except: pass, then more work — still a swallow
+    "pass_continue.py": 'import sys, json\n\ndef main():\n    try:\n        json.load(sys.stdin)\n    except Exception:\n        pass\n'
+                        '    sys.stderr.write("x")\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n',
+    # fail-closed on one branch through a helper's return value (the second shape)
+    "mixed_exit.py": 'import sys, json\nTAG = "[mixed-exit]"\n\ndef block():\n    print(json.dumps({"decision": "block", "reason": TAG}))\n    return 2\n\n'
+                     'def main():\n    kind = "exec"\n    try:\n        json.load(sys.stdin)\n    except Exception:\n'
+                     '        if kind == "exec":\n            return block()\n        return 0\n    return 0\n\n'
+                     'if __name__ == "__main__":\n    sys.exit(main())\n',
+    # a main() handler that returns 1 dies visibly
+    "return_one.py": 'import sys, json\n\ndef main():\n    try:\n        json.load(sys.stdin)\n    except Exception as e:\n'
+                     '        sys.stderr.write(str(e))\n        return 1\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n',
 }
 for n in ("home_swallow.py", "envdir_swallow.py", "managed_swallow.py", "dropin_swallow.py"):
     files[n] = files["old_swallow.py"]
@@ -49,6 +64,10 @@ settings = {"env": {"CLAUDE_CONTEXT_WINDOW": "1000000", "HOOKS_DIR": H}, "enable
         {"type": "command", "command": f"C:/nope/python.exe {H}/clean.py"},  # 없는 실행 파일
         {"type": "command", "command": f"{PY} {H}/stdout_swallow.py"},
         {"type": "command", "command": f"bash {H}/twice.sh"},
+        {"type": "command", "command": f"{PY} {H}/continue_hook.py"},
+        {"type": "command", "command": f"{PY} {H}/pass_continue.py"},
+        {"type": "command", "command": f"{PY} {H}/mixed_exit.py"},
+        {"type": "command", "command": f"{PY} {H}/return_one.py"},
         {"type": "command", "command": f"bash {H}/twice.sh one"},
         {"type": "command", "command": f"{PY} $HOME/claude/hooks/home_swallow.py"},
         {"type": "command", "command": f'{PY} "${{HOOKS_DIR}}/envdir_swallow.py"'},
@@ -183,6 +202,10 @@ CASES = [
     ("frontmatter hook 은 D0 (사용자 스킬, plugin 스킬) · 본문의 'hooks:' 는 아님", has("D0", "[global] fm") and has("D0", "[plugin:good] s1") and not has("D0", "nofm")),
     ("두 곳에 등록된 비 Python 스크립트는 한 번만 분석 (D6 하나, D2 INFO 하나)", sum(" D6 twice.sh" in l for l in lines) == 1 and sum(" D2 " in l and "twice.sh" in l for l in lines) == 1),
     ("D6 문서에 있는 plugin 변수는 안 잡힘 ($CLAUDE_PLUGIN_DATA, $CLAUDE_PLUGIN_OPTION_<KEY>)", not any(" D6 " in l and ("CLAUDE_PLUGIN_OPTION_TOKEN" in l or "CLAUDE_PLUGIN_DATA" in l) for l in lines)),
+    ("D2 빠져나와 main() 이 계속 일하는 handler 는 HIGH 가 아니라 MED (continue)", any("MED  D2 continue_hook.py" in l for l in lines) and not any("HIGH D2 continue_hook.py" in l for l in lines)),
+    ("D2 'except: pass' 뒤에 계속 일해도 여전히 HIGH", any("HIGH D2 pass_continue.py" in l for l in lines)),
+    ("D2 helper 의 종료 코드를 돌려주는 handler 는 HIGH 가 아니라 MED (mixed)", any("MED  D2 mixed_exit.py" in l for l in lines) and not any("HIGH D2 mixed_exit.py" in l for l in lines)),
+    ("D2 1 을 돌려주는 main() handler 는 삼킴이 아님", not any(" D2 return_one.py" in l for l in lines)),
     ("D3 /compact 출력 속 PreCompact 죽음을 센다", any(" D3 PreCompact compact_hook.py" in l for l in lines) and not any("D3 PreCompact x.py" in l for l in lines)
      and "compact boom</local-command-stdout>" not in out),
     ("D3 subagent transcript 의 죽음을 센다", any(" D3 SubagentStop sub_hook.py" in l for l in lines)),

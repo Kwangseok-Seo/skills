@@ -225,16 +225,31 @@ def _exit_value(call: ast.Call):
     return None
 
 
-def _handler_outcome(h: ast.ExceptHandler, top: bool) -> str:
-    """'raise' | 'nonzero' | 'swallow'. top=True 면 끝까지 흘러내려도 exit 0 이므로 swallow."""
-    for n in ast.walk(ast.Module(body=h.body, type_ignores=[])):
+D2_SHAPES = {
+    "mixed": "최상위 handler 가 계산된 종료 코드를 돌려준다 — 어떤 가지는 exit 0 으로 삼키고 어떤 가지는 아니다. 가지마다 확인 · 판단",
+    "continue": "최상위 handler 가 빠져나와 main() 이 계속 일한다 — handler 가 무엇이 실패했는지 남긴다면 죽음이 아니라 처리된 실패다 · 판단",
+}
+
+
+def _handler_outcome(h: ast.ExceptHandler, top: bool, continues: bool = False) -> str:
+    """'raise' | 'nonzero' | 'mixed' | 'continue' | 'swallow' | 'other'. top=True 면 끝까지 흘러가도 exit 0 이므로 삼킴 —
+    단 return 이 계산된 종료 코드를 돌려주면(mixed), 또는 try 뒤에 main() 이 계속 일하면(continue) 아니다."""
+    nodes = list(ast.walk(ast.Module(body=h.body, type_ignores=[])))
+    for n in nodes:
         if isinstance(n, ast.Raise):
             return "raise"
         if isinstance(n, ast.Call):
             v = _exit_value(n)
             if v not in (None, 0):
                 return "nonzero"
+        if top and isinstance(n, ast.Return) and isinstance(n.value, ast.Constant) and n.value.value not in (0, None, "", False):
+            return "nonzero"
     if top:
+        if any(isinstance(n, ast.Return) and n.value is not None and not isinstance(n.value, ast.Constant) for n in nodes):
+            return "mixed"
+        ends = any(isinstance(n, ast.Return) or (isinstance(n, ast.Call) and _exit_value(n) is not None) for n in nodes)
+        if continues and not ends and not all(isinstance(st, ast.Pass) for st in h.body):
+            return "continue"
         return "swallow"
     for n in ast.walk(ast.Module(body=h.body, type_ignores=[])):
         if isinstance(n, (ast.Pass, ast.Continue)):
@@ -267,16 +282,18 @@ def _aux_only(body) -> bool:
 def analyze_python(path: Path):
     src = path.read_text(encoding="utf-8", errors="replace")
     tree = ast.parse(src)
-    top_nodes = set()
+    top_nodes, continues = set(), set()
     for node in tree.body:
         if isinstance(node, ast.If) and "__main__" in ast.unparse(node.test):
             top_nodes |= {id(n) for n in ast.walk(node)}
     # main() 의 최상위 try 도 사실상 최상위다
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef) and node.name == "main":
-            for st in node.body:
+            for i, st in enumerate(node.body):
                 if isinstance(st, ast.Try):
                     top_nodes |= {id(h) for h in st.handlers}
+                    if i < len(node.body) - 1:
+                        continues |= {id(h) for h in st.handlers}
     swallows = []
     for tr in ast.walk(tree):
         if not isinstance(tr, ast.Try) or _aux_only(tr.body):
@@ -285,8 +302,11 @@ def analyze_python(path: Path):
             if not _is_broad(node):
                 continue
             top = id(node) in top_nodes
-            if _handler_outcome(node, top) == "swallow":
+            outcome = _handler_outcome(node, top, id(node) in continues)
+            if outcome == "swallow":
                 swallows.append((node.lineno, "top" if top else "inner"))
+            elif outcome in D2_SHAPES:
+                swallows.append((node.lineno, outcome))
     has_json_deny = '"permissionDecision"' in src or "'permissionDecision'" in src or '"decision"' in src
     exit2 = any(isinstance(n, ast.Call) and _exit_value(n) == 2 for n in ast.walk(tree)) or \
         any(isinstance(n, ast.Return) and isinstance(n.value, ast.Constant) and n.value.value == 2 for n in ast.walk(tree))
@@ -468,6 +488,9 @@ def main():
             continue
         for line, where in r["swallows"]:
             sev = "HIGH" if where == "top" else "MED"
+            if where in D2_SHAPES:
+                find("D2", sev, f"{sp.name}:{line}", D2_SHAPES[where])
+                continue
             find("D2", sev, f"{sp.name}:{line}", f"넓은 except 가 exit 0 으로 삼킨다 ({'최상위' if where == 'top' else '내부'}) "
                  f"— 죽어도 hook_non_blocking_error 가 안 남는다. stderr + exit 1 로")
         can_block = h["event"] in ("PreToolUse", "UserPromptSubmit", "Stop", "SubagentStop", "PostToolUse", "PermissionRequest")

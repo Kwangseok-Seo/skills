@@ -225,16 +225,31 @@ def _exit_value(call: ast.Call):
     return None
 
 
-def _handler_outcome(h: ast.ExceptHandler, top: bool) -> str:
-    """'raise' | 'nonzero' | 'swallow'. With top=True, falling off the end is also exit 0, so swallow."""
-    for n in ast.walk(ast.Module(body=h.body, type_ignores=[])):
+D2_SHAPES = {
+    "mixed": "a top-level handler returns a computed exit code — some branches may exit 0 and swallow, others not. Check each branch · judge",
+    "continue": "a top-level handler falls through and main() keeps working — a handled failure rather than a death, if the handler records what failed · judge",
+}
+
+
+def _handler_outcome(h: ast.ExceptHandler, top: bool, continues: bool = False) -> str:
+    """'raise' | 'nonzero' | 'mixed' | 'continue' | 'swallow' | 'other'. With top=True, falling off the end is also exit 0,
+    so swallow — unless a return hands back a computed exit code (mixed), or main() keeps working after the try (continue)."""
+    nodes = list(ast.walk(ast.Module(body=h.body, type_ignores=[])))
+    for n in nodes:
         if isinstance(n, ast.Raise):
             return "raise"
         if isinstance(n, ast.Call):
             v = _exit_value(n)
             if v not in (None, 0):
                 return "nonzero"
+        if top and isinstance(n, ast.Return) and isinstance(n.value, ast.Constant) and n.value.value not in (0, None, "", False):
+            return "nonzero"
     if top:
+        if any(isinstance(n, ast.Return) and n.value is not None and not isinstance(n.value, ast.Constant) for n in nodes):
+            return "mixed"
+        ends = any(isinstance(n, ast.Return) or (isinstance(n, ast.Call) and _exit_value(n) is not None) for n in nodes)
+        if continues and not ends and not all(isinstance(st, ast.Pass) for st in h.body):
+            return "continue"
         return "swallow"
     for n in ast.walk(ast.Module(body=h.body, type_ignores=[])):
         if isinstance(n, (ast.Pass, ast.Continue)):
@@ -267,16 +282,18 @@ def _aux_only(body) -> bool:
 def analyze_python(path: Path):
     src = path.read_text(encoding="utf-8", errors="replace")
     tree = ast.parse(src)
-    top_nodes = set()
+    top_nodes, continues = set(), set()
     for node in tree.body:
         if isinstance(node, ast.If) and "__main__" in ast.unparse(node.test):
             top_nodes |= {id(n) for n in ast.walk(node)}
     # a try at the top of main() is effectively top level too
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef) and node.name == "main":
-            for st in node.body:
+            for i, st in enumerate(node.body):
                 if isinstance(st, ast.Try):
                     top_nodes |= {id(h) for h in st.handlers}
+                    if i < len(node.body) - 1:
+                        continues |= {id(h) for h in st.handlers}
     swallows = []
     for tr in ast.walk(tree):
         if not isinstance(tr, ast.Try) or _aux_only(tr.body):
@@ -285,8 +302,11 @@ def analyze_python(path: Path):
             if not _is_broad(node):
                 continue
             top = id(node) in top_nodes
-            if _handler_outcome(node, top) == "swallow":
+            outcome = _handler_outcome(node, top, id(node) in continues)
+            if outcome == "swallow":
                 swallows.append((node.lineno, "top" if top else "inner"))
+            elif outcome in D2_SHAPES:
+                swallows.append((node.lineno, outcome))
     has_json_deny = '"permissionDecision"' in src or "'permissionDecision'" in src or '"decision"' in src
     exit2 = any(isinstance(n, ast.Call) and _exit_value(n) == 2 for n in ast.walk(tree)) or \
         any(isinstance(n, ast.Return) and isinstance(n.value, ast.Constant) and n.value.value == 2 for n in ast.walk(tree))
@@ -468,6 +488,9 @@ def main():
             continue
         for line, where in r["swallows"]:
             sev = "HIGH" if where == "top" else "MED"
+            if where in D2_SHAPES:
+                find("D2", sev, f"{sp.name}:{line}", D2_SHAPES[where])
+                continue
             find("D2", sev, f"{sp.name}:{line}", f"a broad except swallows with exit 0 ({'top level' if where == 'top' else 'inner'}) "
                  f"— its death leaves no hook_non_blocking_error. Use stderr + exit 1")
         can_block = h["event"] in ("PreToolUse", "UserPromptSubmit", "Stop", "SubagentStop", "PostToolUse", "PermissionRequest")

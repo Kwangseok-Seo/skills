@@ -34,6 +34,21 @@ files = {
     "tagged.py": 'import sys, json\nTAG = "[tagged-block]"\nREASON = f"{TAG} this command will not run as written — rewrite it"\n\ndef main():\n    print(json.dumps({"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": REASON}}))\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n',
     "tilde_swallow.py": 'import sys, json\n\ndef main():\n    json.load(sys.stdin)\n    return 0\n\nif __name__ == "__main__":\n    try:\n        sys.exit(main())\n    except Exception:\n        sys.exit(0)\n',
     "shared_env.py": 'import os, sys\nos.environ.get("CLAUDE_PROJ_ONLY")\nsys.exit(0)\n',
+    # main() keeps working after a handled failure (the macOS report's first shape)
+    "continue_hook.py": 'import sys, json\n\ndef main():\n    raw = sys.stdin.read()\n    try:\n        payload, parsed = json.loads(raw), True\n'
+                        '    except Exception:\n        payload, parsed = raw[:200], False\n    sys.stderr.write(str(parsed))\n    return 0\n\n'
+                        'if __name__ == "__main__":\n    sys.exit(main())\n',
+    # except: pass, then more work — still a swallow
+    "pass_continue.py": 'import sys, json\n\ndef main():\n    try:\n        json.load(sys.stdin)\n    except Exception:\n        pass\n'
+                        '    sys.stderr.write("x")\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n',
+    # fail-closed on one branch through a helper's return value (the second shape)
+    "mixed_exit.py": 'import sys, json\nTAG = "[mixed-exit]"\n\ndef block():\n    print(json.dumps({"decision": "block", "reason": TAG}))\n    return 2\n\n'
+                     'def main():\n    kind = "exec"\n    try:\n        json.load(sys.stdin)\n    except Exception:\n'
+                     '        if kind == "exec":\n            return block()\n        return 0\n    return 0\n\n'
+                     'if __name__ == "__main__":\n    sys.exit(main())\n',
+    # a main() handler that returns 1 dies visibly
+    "return_one.py": 'import sys, json\n\ndef main():\n    try:\n        json.load(sys.stdin)\n    except Exception as e:\n'
+                     '        sys.stderr.write(str(e))\n        return 1\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())\n',
 }
 for n in ("home_swallow.py", "envdir_swallow.py", "managed_swallow.py", "dropin_swallow.py"):
     files[n] = files["old_swallow.py"]
@@ -49,6 +64,10 @@ settings = {"env": {"CLAUDE_CONTEXT_WINDOW": "1000000", "HOOKS_DIR": H}, "enable
         {"type": "command", "command": f"C:/nope/python.exe {H}/clean.py"},  # missing interpreter
         {"type": "command", "command": f"{PY} {H}/stdout_swallow.py"},
         {"type": "command", "command": f"bash {H}/twice.sh"},
+        {"type": "command", "command": f"{PY} {H}/continue_hook.py"},
+        {"type": "command", "command": f"{PY} {H}/pass_continue.py"},
+        {"type": "command", "command": f"{PY} {H}/mixed_exit.py"},
+        {"type": "command", "command": f"{PY} {H}/return_one.py"},
         {"type": "command", "command": f"bash {H}/twice.sh one"},
         {"type": "command", "command": f"{PY} $HOME/claude/hooks/home_swallow.py"},
         {"type": "command", "command": f'{PY} "${{HOOKS_DIR}}/envdir_swallow.py"'},
@@ -183,6 +202,10 @@ CASES = [
     ("frontmatter hooks are D0 (user skill, plugin skill) · 'hooks:' in the body is not", has("D0", "[global] fm") and has("D0", "[plugin:good] s1") and not has("D0", "nofm")),
     ("a non-Python script registered twice is analyzed once (one D6, one D2 INFO)", sum(" D6 twice.sh" in l for l in lines) == 1 and sum(" D2 " in l and "twice.sh" in l for l in lines) == 1),
     ("D6 documented plugin variables are not caught ($CLAUDE_PLUGIN_DATA, $CLAUDE_PLUGIN_OPTION_<KEY>)", not any(" D6 " in l and ("CLAUDE_PLUGIN_OPTION_TOKEN" in l or "CLAUDE_PLUGIN_DATA" in l) for l in lines)),
+    ("D2 a handler that falls through and main() keeps working is MED (continue), not HIGH", any("MED  D2 continue_hook.py" in l for l in lines) and not any("HIGH D2 continue_hook.py" in l for l in lines)),
+    ("D2 'except: pass' followed by more work is still HIGH", any("HIGH D2 pass_continue.py" in l for l in lines)),
+    ("D2 a handler returning a helper's exit code is MED (mixed), not HIGH", any("MED  D2 mixed_exit.py" in l for l in lines) and not any("HIGH D2 mixed_exit.py" in l for l in lines)),
+    ("D2 a main() handler that returns 1 is not a swallow", not any(" D2 return_one.py" in l for l in lines)),
     ("D3 a PreCompact death in /compact's output is counted", any(" D3 PreCompact compact_hook.py" in l for l in lines) and not any("D3 PreCompact x.py" in l for l in lines)
      and "compact boom</local-command-stdout>" not in out),
     ("D3 a death in a subagent transcript is counted", any(" D3 SubagentStop sub_hook.py" in l for l in lines)),
