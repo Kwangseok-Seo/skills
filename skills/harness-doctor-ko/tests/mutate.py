@@ -22,6 +22,8 @@ MUTANTS = {
     "경로를 풀 때 settings env 를 안 씀": (' | {k: str(v) for k, v in env.items()}', ""),
     "전역 hook 이 진단기 자신의 CLAUDE_PROJECT_DIR 를 물려받음": ('if k != "CLAUDE_PROJECT_DIR"', "if True"),
     "풀 수 없는 경로를 '없음'(D1)으로 보고": ("if unresolved and not inline:", "if False:"),
+    "기록 안 되는 이벤트를 '측정 안 함' 으로 취급": ('DEATH_UNRECORDED = {"SessionEnd", "InstructionsLoaded"}', "DEATH_UNRECORDED = set()"),
+    "재지 않은 이벤트를 기록된다고 가정": ("elif ev not in DEATH_RECORDED:", "elif False:"),
 }
 bad = 0
 for label, (a, b) in MUTANTS.items():

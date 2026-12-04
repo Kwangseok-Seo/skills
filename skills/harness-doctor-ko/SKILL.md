@@ -35,7 +35,7 @@ python -X utf8 scripts/harness_doctor.py --projects-root <프로젝트들의 부
 | 의문 | 실험 | 판정 |
 |---|---|---|
 | hook 이 읽는 환경변수가 채워지나 (D6) | 임시 `PostToolUse` hook 을 이 세션에 있는 도구의 matcher(예: `Read`)에 건다 (명령은 표 아래) → 그 도구를 한 번 호출 → transcript 의 `hook_success` 첨부에서 `[probe-env]` 줄을 찾는다 | `len=0` 이면 그 hook 은 동작한 적이 없다 |
-| hook 이 죽으면 기록되나 (D2 · D3) | 임시 hook 에 `exit 1` 과 없는 실행 파일 두 개를 건다 → transcript 에서 `hook_non_blocking_error` 확인 | 기록되면 삼킴만 없애면 된다 |
+| hook 이 죽으면 기록되나 (D2 · D3) | **그 hook 이 쓰는 이벤트**에 임시 hook 두 개(`exit 1`, 없는 실행 파일)를 건다 → transcript 에서 `hook_non_blocking_error` 확인. 이미 잰 이벤트는 CHECKS.md 에 있다 | 기록되면 삼킴만 없애면 된다. 아무것도 안 남는 이벤트(SessionEnd · InstructionsLoaded)면 hook 이 자기 로그를 남겨야 한다 |
 | 명령 재작성 hook 이 결과를 바꾸나 (D8) | 같은 검색을 Bash 명령줄 그대로 / 원본 바이너리 경로(`/usr/bin/grep`)로 돌려 대조 | 결과가 다르면 재작성기가 조용히 바꾼다 |
 | SessionStart 출력이 사용자 화면에 보이나 | 사용자에게 대상 repo 에서 새 세션을 열어 달라고 하고, 화면과 첫 응답을 붙여 달라고 한다 | 이 세션 안에서는 SessionStart 를 다시 못 띄운다 |
 

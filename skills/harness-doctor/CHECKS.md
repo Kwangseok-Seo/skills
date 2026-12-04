@@ -27,10 +27,22 @@ Survey-type: always exits 0. Every finding carries a severity, and `judge` when 
 
 **What target 2 added to the checklist**: D0, D6, quoted-path parsing, the shared-hook note, D2's stdout rule. A checklist built from target 1 alone would have missed all five.
 
+## Which events record a hook's death
+
+Measured with `claude -p` (Claude Code 2.1.336): a hook on each event that writes a marker line, then either exits 1 with a tagged stderr line or exits 0 with a stdout line.
+
+| Event | exit 0 in the transcript | exit 1 in the transcript | exit 1 elsewhere |
+|---|---|---|---|
+| SessionStart · UserPromptSubmit · PreToolUse · PostToolUse · Stop | `hook_success` | `hook_non_blocking_error` | — |
+| SessionEnd | nothing | nothing | one line on `claude -p` stderr |
+| InstructionsLoaded (fired 16 times in one run) | nothing | nothing | nothing |
+
+Windows; macOS agrees for InstructionsLoaded. Interactive mode and other events (PreCompact, Notification, SubagentStop, …) were not measured. The doctor holds these two sets as `DEATH_RECORDED` / `DEATH_UNRECORDED` and gives every hook on an event outside `DEATH_RECORDED` a D3 INFO, so "0 recorded deaths" is never read as covering it.
+
 ## Tests
 
-- `tests/test_doctor.py` 26/26: catches fixtures shaped like the defects above, not the fixed shapes
-- `tests/mutate.py` 15/15: breaking each piece of check logic fails the tests. Mutation found two holes in the checker (it silently skipped quoted paths; `sys.exit(2)` was untested)
+- `tests/test_doctor.py` 29/29: catches fixtures shaped like the defects above, not the fixed shapes
+- `tests/mutate.py` 17/17: breaking each piece of check logic fails the tests. Mutation found two holes in the checker (it silently skipped quoted paths; `sys.exit(2)` was untested)
 
 ## Limits
 
@@ -38,7 +50,7 @@ Survey-type: always exits 0. Every finding carries a severity, and `judge` when 
 - `KNOWN_ENV` holds the 4 variables confirmed in the docs. If one is missing, D6 raises a false hit (marked `judge`)
 - A settings file's `env` block counts for the hooks of its own scope: the global one for every hook, a project's for that project's hooks. A script registered in several places is exempt only from the variables every one of those places defines
 - D2 HIGH overstates two shapes of top-level handler: one that records the failure and keeps working (e.g. `except Exception: payload, parsed = raw[:N], False`, then the record is written), and a mixed one whose fail-closed branch returns a helper's exit 2 instead of a literal `sys.exit(2)`. Read the handler before acting on the HIGH
-- D3 cannot see `InstructionsLoaded` hooks die. A hook on that event that writes to stderr and exits 1 left no `hook_non_blocking_error` and no attachment at all, and `claude -p` stderr was byte-identical to a control run (macOS, `-p` only; interactive mode not measured). For that event the hook's own output file is the only channel
+- D3 cannot see deaths on SessionEnd or InstructionsLoaded, and has not measured most other events — see the table above. On those events the hook's own log file is the only channel
 - D5 sees string literals only. It misses regexes and assembled wording
 - Relay rates, threshold-vs-rule checks and the clause ledger are judgment steps, not here — they are in SKILL.md
 - Run on Windows + Git Bash + Anaconda, and on macOS (Python 3.14 — tests and mutation passed unmodified)
