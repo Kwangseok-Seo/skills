@@ -14,6 +14,10 @@ MUTANTS = {
     "quoted-path handling off":              ('toks = shlex.split(cmd.replace("\\\\", "/"), posix=True)', 'toks = cmd.split()'),
     "documented-variable list emptied":      ('KNOWN_ENV = {"CLAUDE_PROJECT_DIR", "CLAUDE_ENV_FILE", "CLAUDE_PLUGIN_ROOT", "CLAUDE_CODE_REMOTE"}', "KNOWN_ENV = set()"),
     "exit 2 detection off":                  ("_exit_value(n) == 2 for n in ast.walk(tree)) or \\", "False for n in ast.walk(tree)) or \\"),
+    "~ expansion off": ("        script = os.path.expanduser(script)\n", "        script = script\n"),
+    "settings env ignored": ('h["env"] = scope_env["global"] | scope_env[h["scope"]]', 'h["env"] = set()'),
+    "one project's env applied to every project": ('h["env"] = scope_env["global"] | scope_env[h["scope"]]', 'h["env"] = set().union(*scope_env.values())'),
+    "shared script exempt if any registration defines it": ('py_env[sp][1] &= h["env"]', 'py_env[sp][1] |= h["env"]'),
 }
 bad = 0
 for label, (a, b) in MUTANTS.items():

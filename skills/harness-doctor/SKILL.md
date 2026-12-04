@@ -35,7 +35,7 @@ Do not close a `judge` finding from docs or a guess. Run whichever experiment fi
 
 | Question | Experiment | Verdict |
 |---|---|---|
-| Is the environment variable a hook reads actually set (D6) | Attach a temporary `PostToolUse` hook to the `Glob` matcher (command below the table) → call Glob once → find the `[probe-env]` line in the transcript's `hook_success` attachment | `len=0` means that hook has never worked |
+| Is the environment variable a hook reads actually set (D6) | Attach a temporary `PostToolUse` hook to the matcher of a tool this session has, e.g. `Read` (command below the table) → call that tool once → find the `[probe-env]` line in the transcript's `hook_success` attachment | `len=0` means that hook has never worked |
 | Is a hook's death recorded (D2 · D3) | Attach two temporary hooks: one that `exit 1`s and one with a missing interpreter → look for `hook_non_blocking_error` in the transcript | If recorded, removing the swallow is enough |
 | Does a command-rewriting hook change results (D8) | Run the same search as typed on the Bash tool command line, and through the original binary's path (e.g. `/usr/bin/grep`), and compare | If they differ, the rewriter changes results silently |
 | Is SessionStart output visible to the user | Ask the user to open a new session in the target repository and paste the screen and the first reply | SessionStart cannot be re-fired inside the current session |
@@ -43,7 +43,7 @@ Do not close a `judge` finding from docs or a guess. Run whichever experiment fi
 The environment-variable probe as a `settings.json` entry (replace `X` with the variable to check):
 
 ```json
-{"matcher": "Glob", "hooks": [{"type": "command",
+{"matcher": "Read", "hooks": [{"type": "command",
   "command": "echo \"[probe-env] X len=${#X} stdin_len=$(cat | wc -c)\""}]}
 ```
 
@@ -103,4 +103,4 @@ python -X utf8 tests/mutate.py          # breaking each piece of check logic mus
 
 - The diagnostic script statically analyzes Python hooks only. `.ps1` · `.sh` · external binaries are passed on as INFO
 - The relay rate is a keyword proxy. With a small sample, report the direction only
-- Built on one Windows + Git Bash machine, against two targets (global hooks · project hooks). On another OS the first run is the test
+- Built on one Windows + Git Bash machine, against two targets (global hooks · project hooks). Since run on macOS: tests passed unmodified, and the first run there found two false positives (a `~` in the hook path, variables from a settings `env` block), now fixed. On another OS the first run is the test

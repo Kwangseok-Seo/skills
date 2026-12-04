@@ -49,7 +49,7 @@ def load_hooks(claude_home: Path, projects_root: Path | None):
         for p in sorted(projects_root.iterdir()):
             for n in ("settings.json", "settings.local.json"):
                 files.append((p.name, p / ".claude" / n))
-    hooks = []
+    hooks, scope_env = [], defaultdict(set)
     for scope, f in files:
         if not f.is_file():
             continue
@@ -58,12 +58,17 @@ def load_hooks(claude_home: Path, projects_root: Path | None):
         except Exception as e:
             find("D0", "HIGH", str(f), f"settings 파싱 실패: {e}")
             continue
+        # settings 의 "env" 블록은 그 범위의 hook 프로세스에 닿는다 — 전역 settings 면 모든 hook 에
+        if isinstance(d.get("env"), dict):
+            scope_env[scope].update(d["env"])
         for event, groups in (d.get("hooks") or {}).items():
             for g in groups or []:
                 for h in g.get("hooks") or []:
                     if h.get("type", "command") == "command":
                         hooks.append({"scope": scope, "event": event, "matcher": g.get("matcher", ""),
                                       "command": h.get("command", ""), "timeout": h.get("timeout")})
+    for h in hooks:
+        h["env"] = scope_env["global"] | scope_env[h["scope"]]
     return hooks
 
 
@@ -81,6 +86,10 @@ def parse_command(cmd: str):
     if script is None and exe.lower().endswith(SCRIPT_EXT):
         script = exe
     inline = script is None and bool(re.search(r"[|;&$`]|\bif\b", cmd))
+    # hook 을 실행하는 셸은 앞의 ~ 를 풀지만 Path() 는 풀지 않는다
+    exe = os.path.expanduser(exe)
+    if script:
+        script = os.path.expanduser(script)
     return exe, script, inline
 
 
@@ -302,7 +311,7 @@ def main():
     hooks = load_hooks(home, proot)
     print(f"# harness doctor\nclaude-home={home}  projects-root={proot}\n\n## hook {len(hooks)}개")
     literals, tags = {}, {}
-    seen_scripts = {}
+    seen_scripts, py_env = {}, {}
     for h in hooks:
         exe, script, inline = parse_command(h["command"])
         label = f"[{h['scope']}] {h['event']}({h['matcher'] or '*'}) {Path(script).name if script else h['command'][:50]}"
@@ -313,7 +322,7 @@ def main():
             find("D1", "HIGH", label, f"스크립트 없음: {script}")
             continue
         if inline:
-            for v in sorted(set(re.findall(r"\$\{?(CLAUDE_[A-Z_]+)", h["command"])) - KNOWN_ENV):
+            for v in sorted(set(re.findall(r"\$\{?(CLAUDE_[A-Z_]+)", h["command"])) - KNOWN_ENV - h["env"]):
                 find("D6", "MED", label, f"인라인 명령이 ${v} 를 읽는다 — 문서에 없는 변수. hook 입력은 stdin JSON · 판단(실제로 채워지는지 transcript 로 확인)")
             continue
         if not script:
@@ -323,12 +332,14 @@ def main():
         sp = Path(script)
         if sp.suffix != ".py":
             txt = sp.read_text(encoding="utf-8", errors="replace")
-            for v in sorted(set(re.findall(r"(?:\$env:|\$\{?)(CLAUDE_[A-Z_]+)", txt)) - KNOWN_ENV):
+            for v in sorted(set(re.findall(r"(?:\$env:|\$\{?)(CLAUDE_[A-Z_]+)", txt)) - KNOWN_ENV - h["env"]):
                 find("D6", "MED", label, f"${v} 를 읽는다 — 문서에 없는 변수 · 판단")
             find("D2", "INFO", label, f"{sp.suffix} 는 정적 분석 안 함 — 실패 시 종료 코드를 사람이 확인 · 판단")
             continue
         if sp in seen_scripts:
             seen_scripts[sp].append(h["scope"])
+            if sp in py_env:
+                py_env[sp][1] &= h["env"]
             continue
         seen_scripts[sp] = [h["scope"]]
         try:
@@ -345,12 +356,15 @@ def main():
             find("D4", "MED", sp.name, "deny JSON 과 exit 2 를 함께 쓴다 — 다른 hook 과 계약이 갈린다")
         if can_block and (r["json_deny"] or r["exit2"]) and not r["tag"]:
             find("D4", "MED", sp.name, "차단 이유에 고유 태그(TAG 상수)가 없다 — 계기판이 문구로 세게 된다")
-        for v in sorted(r["env"] - KNOWN_ENV):
-            find("D6", "MED", sp.name, f"os.environ[{v!r}] — 문서에 없는 변수 · 판단")
+        py_env[sp] = [r["env"], set(h["env"])]
         if r["json_deny"] or r["exit2"]:
             literals[str(sp)] = r["literals"]
             if r["tag"]:
                 tags[str(sp)] = r["tag"]
+    # 여러 곳에 등록된 스크립트는 그 모든 곳이 정의한 변수만 면제한다
+    for sp, (reads, allowed) in py_env.items():
+        for v in sorted(reads - KNOWN_ENV - allowed):
+            find("D6", "MED", sp.name, f"os.environ[{v!r}] — 문서에 없는 변수 · 판단")
     for sp, scopes in seen_scripts.items():
         if len(scopes) > 1:
             print(f"  (공유 hook) {sp.name}: {len(scopes)}곳 — {', '.join(scopes)}")
@@ -362,7 +376,7 @@ def main():
         hn, ec, err = died_ex[k]
         find("D3", "MED", f"{hn} {str(k)[:50]}", f"{n}회 죽음 (exit={ec}) {err}")
     if not died:
-        find("D3", "INFO", "transcripts", "기록된 hook 죽음 0건 — D2 의 삼킴이 있으면 '안 죽음' 과 '안 보임' 을 구분할 수 없다 · 판단")
+        find("D3", "INFO", "transcripts", "기록된 hook 죽음 0건 — D2 의 삼킴이 있으면 '안 죽음' 과 '안 보임' 을 구분할 수 없다. InstructionsLoaded hook 의 죽음은 아예 기록되지 않는다 · 판단")
     print("- hook_success 주입 (상위 10, 횟수 · 평균 글자):")
     for k, (n, total) in sorted(inj.items(), key=lambda kv: -kv[1][1])[:10]:
         print(f"    {n:5}  avg {total // max(n, 1):6}  {str(k)[:70]}")

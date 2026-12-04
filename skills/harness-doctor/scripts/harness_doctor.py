@@ -49,7 +49,7 @@ def load_hooks(claude_home: Path, projects_root: Path | None):
         for p in sorted(projects_root.iterdir()):
             for n in ("settings.json", "settings.local.json"):
                 files.append((p.name, p / ".claude" / n))
-    hooks = []
+    hooks, scope_env = [], defaultdict(set)
     for scope, f in files:
         if not f.is_file():
             continue
@@ -58,12 +58,17 @@ def load_hooks(claude_home: Path, projects_root: Path | None):
         except Exception as e:
             find("D0", "HIGH", str(f), f"settings did not parse: {e}")
             continue
+        # a settings file's "env" block reaches the hook processes of its own scope — every hook, for the global one
+        if isinstance(d.get("env"), dict):
+            scope_env[scope].update(d["env"])
         for event, groups in (d.get("hooks") or {}).items():
             for g in groups or []:
                 for h in g.get("hooks") or []:
                     if h.get("type", "command") == "command":
                         hooks.append({"scope": scope, "event": event, "matcher": g.get("matcher", ""),
                                       "command": h.get("command", ""), "timeout": h.get("timeout")})
+    for h in hooks:
+        h["env"] = scope_env["global"] | scope_env[h["scope"]]
     return hooks
 
 
@@ -81,6 +86,10 @@ def parse_command(cmd: str):
     if script is None and exe.lower().endswith(SCRIPT_EXT):
         script = exe
     inline = script is None and bool(re.search(r"[|;&$`]|\bif\b", cmd))
+    # the shell expands a leading ~ before running the hook; Path() does not
+    exe = os.path.expanduser(exe)
+    if script:
+        script = os.path.expanduser(script)
     return exe, script, inline
 
 
@@ -302,7 +311,7 @@ def main():
     hooks = load_hooks(home, proot)
     print(f"# harness doctor\nclaude-home={home}  projects-root={proot}\n\n## {len(hooks)} hooks")
     literals, tags = {}, {}
-    seen_scripts = {}
+    seen_scripts, py_env = {}, {}
     for h in hooks:
         exe, script, inline = parse_command(h["command"])
         label = f"[{h['scope']}] {h['event']}({h['matcher'] or '*'}) {Path(script).name if script else h['command'][:50]}"
@@ -313,7 +322,7 @@ def main():
             find("D1", "HIGH", label, f"script not found: {script}")
             continue
         if inline:
-            for v in sorted(set(re.findall(r"\$\{?(CLAUDE_[A-Z_]+)", h["command"])) - KNOWN_ENV):
+            for v in sorted(set(re.findall(r"\$\{?(CLAUDE_[A-Z_]+)", h["command"])) - KNOWN_ENV - h["env"]):
                 find("D6", "MED", label, f"inline command reads ${v} — not a documented variable. Hook input is stdin JSON · judge (check in a transcript whether it is set)")
             continue
         if not script:
@@ -323,12 +332,14 @@ def main():
         sp = Path(script)
         if sp.suffix != ".py":
             txt = sp.read_text(encoding="utf-8", errors="replace")
-            for v in sorted(set(re.findall(r"(?:\$env:|\$\{?)(CLAUDE_[A-Z_]+)", txt)) - KNOWN_ENV):
+            for v in sorted(set(re.findall(r"(?:\$env:|\$\{?)(CLAUDE_[A-Z_]+)", txt)) - KNOWN_ENV - h["env"]):
                 find("D6", "MED", label, f"reads ${v} — not a documented variable · judge")
             find("D2", "INFO", label, f"{sp.suffix} is not analyzed — a person checks its exit code on failure · judge")
             continue
         if sp in seen_scripts:
             seen_scripts[sp].append(h["scope"])
+            if sp in py_env:
+                py_env[sp][1] &= h["env"]
             continue
         seen_scripts[sp] = [h["scope"]]
         try:
@@ -345,12 +356,15 @@ def main():
             find("D4", "MED", sp.name, "uses deny JSON and exit 2 together — its contract differs from other hooks")
         if can_block and (r["json_deny"] or r["exit2"]) and not r["tag"]:
             find("D4", "MED", sp.name, "the block reason has no unique tag (TAG constant) — dashboards end up counting by wording")
-        for v in sorted(r["env"] - KNOWN_ENV):
-            find("D6", "MED", sp.name, f"os.environ[{v!r}] — not a documented variable · judge")
+        py_env[sp] = [r["env"], set(h["env"])]
         if r["json_deny"] or r["exit2"]:
             literals[str(sp)] = r["literals"]
             if r["tag"]:
                 tags[str(sp)] = r["tag"]
+    # a script registered in several places is exempt only from the variables every one of those places defines
+    for sp, (reads, allowed) in py_env.items():
+        for v in sorted(reads - KNOWN_ENV - allowed):
+            find("D6", "MED", sp.name, f"os.environ[{v!r}] — not a documented variable · judge")
     for sp, scopes in seen_scripts.items():
         if len(scopes) > 1:
             print(f"  (shared hook) {sp.name}: {len(scopes)} places — {', '.join(scopes)}")
@@ -362,7 +376,7 @@ def main():
         hn, ec, err = died_ex[k]
         find("D3", "MED", f"{hn} {str(k)[:50]}", f"died {n} times (exit={ec}) {err}")
     if not died:
-        find("D3", "INFO", "transcripts", "0 recorded hook deaths — with a D2 swallow, 'never died' and 'died unseen' look the same · judge")
+        find("D3", "INFO", "transcripts", "0 recorded hook deaths — with a D2 swallow, 'never died' and 'died unseen' look the same. InstructionsLoaded hook deaths are never recorded · judge")
     print("- hook_success injections (top 10, count · average characters):")
     for k, (n, total) in sorted(inj.items(), key=lambda kv: -kv[1][1])[:10]:
         print(f"    {n:5}  avg {total // max(n, 1):6}  {str(k)[:70]}")

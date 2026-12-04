@@ -9,12 +9,12 @@ python -X utf8 scripts/harness_doctor.py [--claude-home DIR] [--projects-root DI
 | 점검 | 보는 것 | 출처 |
 |---|---|---|
 | D0 | 명령에서 스크립트를 못 찾아 **분석하지 않은** hook | 변이 검사에서 진단기 자신이 따옴표 경로의 hook 을 조용히 건너뛰고 있었다 |
-| D1 | 실행 파일 · 스크립트 존재 | 실험: 실행 파일이 없으면 호출마다 exit 127 |
+| D1 | 실행 파일 · 스크립트 존재 (앞의 `~` 는 셸처럼 푼다) | 실험: 실행 파일이 없으면 호출마다 exit 127 |
 | D2 | 넓은 `except` 가 exit 0 으로 삼키나 (최상위 HIGH / 내부 MED). reconfigure 와 stderr 쓰기만 감싼 try 는 제외. **stdout 쓰기는 본업이라 제외하지 않음** | 전역 hook 8개가 모두 삼키고 있었다. 프로젝트 hook 하나는 자기 stdout 쓰기를 삼켰다 |
 | D3 | transcript 의 `hook_non_blocking_error` (모델에겐 안 보이는 사망 기록) | 실험: `exit 1` · 실행 파일 없음 둘 다 기록된다 — 단 hook 이 먼저 exit 0 으로 끝나지 않을 때만 |
 | D4 | deny JSON 과 exit 2 혼용 · 차단 hook 에 TAG 가 없음 | 차단 hook 하나만 exit 2 를 쓰고 나머지는 deny JSON 이었다 |
 | D5 | 다른 .py 가 hook 의 태그 또는 문장 조각(공백 포함 12자 이상)을 복제 | hook 을 문구로 세던 계기판. 첫 실행에서 식별자 한 단어가 36건 소음을 내서 뺐다 |
-| D6 | 문서에 없는 `$CLAUDE_*` 를 읽음 | 포매터 hook 이 `$CLAUDE_TOOL_INPUT` 을 읽었다. 실험으로 **빈 값** 확인(입력 746바이트는 stdin 으로 온다) — 그 hook 은 한 번도 동작한 적이 없었다 |
+| D6 | 문서에 없고, 그 hook 범위의 settings `env` 블록도 정의하지 않은 `$CLAUDE_*` 를 읽음 | 포매터 hook 이 `$CLAUDE_TOOL_INPUT` 을 읽었다. 실험으로 **빈 값** 확인(입력 746바이트는 stdin 으로 온다) — 그 hook 은 한 번도 동작한 적이 없었다 |
 | D7 | `hook_success` 주입 횟수 · 평균 크기 | 경고형 hook 후보와 컨텍스트 비용 |
 | D8 | `wc -m` 이 바이트를 세나 · Python 기본 인코딩 · 스크립트 아닌 Bash PreToolUse hook (명령 재작성기) | 길이 규칙이 바이트로 오측정됐다. cp949 콘솔 크래시. 명령 재작성기의 grep 이 exit 0 으로 오탐을 냈다 |
 
@@ -29,13 +29,16 @@ python -X utf8 scripts/harness_doctor.py [--claude-home DIR] [--projects-root DI
 
 ## 시험
 
-- `tests/test_doctor.py` 17/17: 위 결함 모양의 fixture 를 잡고, 고친 모양은 안 잡는다
-- `tests/mutate.py` 7/7: 점검 로직을 하나씩 망가뜨리면 시험이 실패한다. 변이 검사가 진단기의 구멍 2개(따옴표 경로를 조용히 건너뜀, `sys.exit(2)` 미검증)를 찾았다
+- `tests/test_doctor.py` 22/22: 위 결함 모양의 fixture 를 잡고, 고친 모양은 안 잡는다
+- `tests/mutate.py` 11/11: 점검 로직을 하나씩 망가뜨리면 시험이 실패한다. 변이 검사가 진단기의 구멍 2개(따옴표 경로를 조용히 건너뜀, `sys.exit(2)` 미검증)를 찾았다
 
 ## 한계
 
 - Python hook 만 정적 분석한다. `.ps1` · `.sh` · 외부 바이너리는 D0/D2 INFO 로 넘긴다
 - `KNOWN_ENV` 는 문서에서 확인한 4개뿐이다. 빠진 게 있으면 D6 이 오탐한다(판단 표시)
+- settings 의 `env` 블록은 그 범위의 hook 에 적용한다: 전역 settings 는 모든 hook, 프로젝트 settings 는 그 프로젝트 hook. 여러 곳에 등록된 스크립트는 그 모든 곳이 정의한 변수만 면제한다
+- D2 HIGH 가 과하게 매기는 최상위 handler 모양이 둘 있다: 실패를 기록하고 계속 일하는 것(예: `except Exception: payload, parsed = raw[:N], False` 뒤에 기록을 쓴다), 그리고 fail-closed 가지가 `sys.exit(2)` 리터럴이 아니라 helper 의 반환값으로 exit 2 를 내는 혼합형. HIGH 에 손대기 전에 handler 를 읽는다
+- D3 은 `InstructionsLoaded` hook 의 죽음을 못 본다. 그 이벤트에 stderr 를 쓰고 exit 1 하는 hook 을 걸었더니 `hook_non_blocking_error` 도, 그 이벤트의 첨부 자체도 남지 않았고 `claude -p` stderr 는 대조군과 바이트까지 같았다(macOS, `-p` 만 — 대화형 모드는 안 쟀다). 그 이벤트에선 hook 이 직접 쓰는 출력 파일이 유일한 통로다
 - D5 는 문자열 리터럴만 본다. 정규식이나 조립된 문구는 못 잡는다
 - 경고 전달률, 문턱과 rule 대조, 조항 원장은 판단 단계라 여기 없다 — SKILL.md 에 있다
-- Windows + Git Bash + Anaconda 한 머신에서만 돌렸다
+- Windows + Git Bash + Anaconda 와 macOS(Python 3.14 — 수정 없이 시험·변이 검사 통과)에서 돌렸다
