@@ -53,13 +53,13 @@ Windows 측정이고, InstructionsLoaded 는 macOS 결과와 같다. 대화형 �
 
 ## 시험
 
-- `tests/test_doctor.py` 36/36: 위 결함 모양의 fixture 를 잡고, 고친 모양은 안 잡는다
-- `tests/mutate.py` 27/27: 점검 로직을 하나씩 망가뜨리면 시험이 실패한다. 변이 검사가 진단기의 구멍 2개(따옴표 경로를 조용히 건너뜀, `sys.exit(2)` 미검증)를 찾았다
+- `tests/test_doctor.py` 37/37: 위 결함 모양의 fixture 를 잡고, 고친 모양은 안 잡는다
+- `tests/mutate.py` 28/28: 점검 로직을 하나씩 망가뜨리면 시험이 실패한다. 변이 검사가 진단기의 구멍 2개(따옴표 경로를 조용히 건너뜀, `sys.exit(2)` 미검증)를 찾았다
 
 ## 한계
 
 - Python hook 만 정적 분석한다. `.ps1` · `.sh` 는 `$CLAUDE_*` 만 읽는다(등록처가 몇 곳이든 스크립트당 한 번). 이들과 외부 바이너리는 D0/D2 INFO 로 넘긴다
-- `KNOWN_ENV` 는 문서에서 확인한 4개뿐이다. 빠진 게 있으면 D6 이 오탐한다(판단 표시)
+- `KNOWN_ENV` 는 hooks · plugins reference 에 있는 변수 7개와 `CLAUDE_PLUGIN_OPTION_` 접두사다. 문서에 새로 생기면 D6 이 오탐한다(판단 표시)
 - settings 의 `env` 블록은 그 범위의 hook 에 적용한다: 전역 settings 는 모든 hook, 프로젝트 settings 는 그 프로젝트 hook. 여러 곳에 등록된 스크립트는 그 모든 곳이 정의한 변수만 면제한다
 - D2 HIGH 가 과하게 매기는 최상위 handler 모양이 둘 있다: 실패를 기록하고 계속 일하는 것(예: `except Exception: payload, parsed = raw[:N], False` 뒤에 기록을 쓴다), 그리고 fail-closed 가지가 `sys.exit(2)` 리터럴이 아니라 helper 의 반환값으로 exit 2 를 내는 혼합형. HIGH 에 손대기 전에 handler 를 읽는다
 - D3 은 SessionEnd · InstructionsLoaded 의 죽음을 못 보고, 다른 이벤트 대부분은 재지 않았다 — 위 표. 그 이벤트들에선 hook 이 직접 쓰는 로그 파일이 유일한 통로다

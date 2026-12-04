@@ -32,14 +32,20 @@ import warnings
 from collections import Counter, defaultdict
 from pathlib import Path
 
-# Claude Code 가 hook 프로세스에 주는 것으로 문서에서 확인된 변수 (그 밖은 '확인 안 됨' — 판단)
-KNOWN_ENV = {"CLAUDE_PROJECT_DIR", "CLAUDE_ENV_FILE", "CLAUDE_PLUGIN_ROOT", "CLAUDE_CODE_REMOTE"}
+# Claude Code 가 hook 프로세스에 주는 것으로 문서(hooks · plugins reference)에서 확인된 변수 (그 밖은 '확인 안 됨' — 판단)
+KNOWN_ENV = {"CLAUDE_PROJECT_DIR", "CLAUDE_ENV_FILE", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "CLAUDE_CODE_REMOTE",
+             "CLAUDE_EFFORT", "CLAUDE_CODE_BRIDGE_SESSION_ID"}
+KNOWN_ENV_PREFIX = ("CLAUDE_PLUGIN_OPTION_",)
 # 이벤트별로 hook 의 죽음이 transcript 에 남는지 — claude -p 로 측정 (Claude Code 2.1.336, Windows 와 macOS).
 # 실행 중에 물어볼 수 없다: hook 을 실제로 죽여 봐야만 안다. 두 집합 어디에도 없는 이벤트는 재지 않았다.
 DEATH_RECORDED = {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"}
 DEATH_UNRECORDED = {"SessionEnd", "InstructionsLoaded"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "Sessions", "out", "data", "target", "dist", "build"}
 findings: list[tuple[str, str, str, str]] = []  # (id, severity, target, evidence)
+
+
+def undocumented(names):
+    return {v for v in names if v not in KNOWN_ENV and not v.startswith(KNOWN_ENV_PREFIX)}
 
 
 def find(check, sev, target, evidence):
@@ -425,7 +431,7 @@ def main():
             find("D1", "HIGH", label, f"스크립트 없음: {script}")
             continue
         if inline:
-            for v in sorted(set(re.findall(r"\$\{?(CLAUDE_[A-Z_]+)", h["command"])) - KNOWN_ENV - h["env"]):
+            for v in sorted(undocumented(re.findall(r"\$\{?(CLAUDE_[A-Z_]+)", h["command"])) - h["env"]):
                 find("D6", "MED", label, f"인라인 명령이 ${v} 를 읽는다 — 문서에 없는 변수. hook 입력은 stdin JSON · 판단(실제로 채워지는지 transcript 로 확인)")
             continue
         if not script:
@@ -465,7 +471,7 @@ def main():
                 tags[str(sp)] = r["tag"]
     # 여러 곳에 등록된 스크립트는 그 모든 곳이 정의한 변수만 면제한다
     for sp, (reads, allowed) in script_env.items():
-        for v in sorted(reads - KNOWN_ENV - allowed):
+        for v in sorted(undocumented(reads) - allowed):
             find("D6", "MED", sp.name, f"os.environ[{v!r}] — 문서에 없는 변수 · 판단" if sp.suffix == ".py" else f"${v} 를 읽는다 — 문서에 없는 변수 · 판단")
     # 기록된다고 잰 이벤트가 아니면 전부 메모를 단다 — '기록된 사망 0건' 이 그 이벤트까지 덮는 것으로 읽히지 않게
     for ev, n in sorted(Counter(h["event"] for h in hooks).items()):

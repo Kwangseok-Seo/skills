@@ -72,6 +72,8 @@ proj = {"env": {"CLAUDE_PROJ_ONLY": "1"}, "hooks": {"PostToolUse": [{"matcher": 
     {"type": "command", "command": 'echo "$CLAUDE_PROJ_ONLY" | head -1'},
     {"type": "command", "command": 'echo "$CLAUDE_CONTEXT_WINDOW" | head -1'},
     {"type": "command", "command": 'echo "$CLAUDE_MANAGED_VAR" | head -1'},
+    {"type": "command", "command": 'echo "$CLAUDE_PLUGIN_DATA"'},
+    {"type": "command", "command": 'echo "$CLAUDE_PLUGIN_OPTION_TOKEN"'},
     {"type": "command", "command": f"{PY} {H}/shared_env.py"},
     {"type": "command", "command": f'{PY} "$CLAUDE_PROJECT_DIR"/hooks_p/projdir_swallow.py'},
 ]}]}}
@@ -171,6 +173,7 @@ CASES = [
     ("꺼진 plugin (enabledPlugins false · defaultEnabled false) 은 분석하지 않고 이름만 출력", not any("plug_off.py" in l or "plug_dflt.py" in l for l in out.splitlines()) and "off@mk" in out and "dflt@mk" in out),
     ("frontmatter hook 은 D0 (사용자 스킬, plugin 스킬) · 본문의 'hooks:' 는 아님", has("D0", "[global] fm") and has("D0", "[plugin:good] s1") and not has("D0", "nofm")),
     ("두 곳에 등록된 비 Python 스크립트는 한 번만 분석 (D6 하나, D2 INFO 하나)", sum(" D6 twice.sh" in l for l in lines) == 1 and sum(" D2 " in l and "twice.sh" in l for l in lines) == 1),
+    ("D6 문서에 있는 plugin 변수는 안 잡힘 ($CLAUDE_PLUGIN_DATA, $CLAUDE_PLUGIN_OPTION_<KEY>)", not any(" D6 " in l and ("CLAUDE_PLUGIN_OPTION_TOKEN" in l or "CLAUDE_PLUGIN_DATA" in l) for l in lines)),
     ("D3 SessionEnd / InstructionsLoaded hook 은 표시: 죽어도 기록이 안 남는다", has("D3", "SessionEnd · 기록 안 됨") and has("D3", "InstructionsLoaded · 기록 안 됨")),
     ("D3 재지 않은 이벤트(PreCompact)는 '측정 안 함' 으로 표시", has("D3", "PreCompact · 측정 안 함")),
     ("D3 기록된다고 잰 이벤트(PreToolUse)에는 메모 없음", not any(" D3 " in l and l.split(" D3 ", 1)[1].startswith("PreToolUse ·") for l in lines)),

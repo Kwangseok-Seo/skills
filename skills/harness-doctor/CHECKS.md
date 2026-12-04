@@ -53,13 +53,13 @@ Windows; macOS agrees for InstructionsLoaded. Interactive mode and other events 
 
 ## Tests
 
-- `tests/test_doctor.py` 36/36: catches fixtures shaped like the defects above, not the fixed shapes
-- `tests/mutate.py` 27/27: breaking each piece of check logic fails the tests. Mutation found two holes in the checker (it silently skipped quoted paths; `sys.exit(2)` was untested)
+- `tests/test_doctor.py` 37/37: catches fixtures shaped like the defects above, not the fixed shapes
+- `tests/mutate.py` 28/28: breaking each piece of check logic fails the tests. Mutation found two holes in the checker (it silently skipped quoted paths; `sys.exit(2)` was untested)
 
 ## Limits
 
 - Only Python hooks are analyzed statically. `.ps1` · `.sh` are read only for `$CLAUDE_*` (once per script, however many places register it); they and external binaries are passed on as D0/D2 INFO
-- `KNOWN_ENV` holds the 4 variables confirmed in the docs. If one is missing, D6 raises a false hit (marked `judge`)
+- `KNOWN_ENV` holds the 7 variables in the hooks and plugins reference, plus the `CLAUDE_PLUGIN_OPTION_` prefix. If the docs add one, D6 raises a false hit (marked `judge`)
 - A settings file's `env` block counts for the hooks of its own scope: the global one for every hook, a project's for that project's hooks. A script registered in several places is exempt only from the variables every one of those places defines
 - D2 HIGH overstates two shapes of top-level handler: one that records the failure and keeps working (e.g. `except Exception: payload, parsed = raw[:N], False`, then the record is written), and a mixed one whose fail-closed branch returns a helper's exit 2 instead of a literal `sys.exit(2)`. Read the handler before acting on the HIGH
 - D3 cannot see deaths on SessionEnd or InstructionsLoaded, and has not measured most other events — see the table above. On those events the hook's own log file is the only channel

@@ -72,6 +72,8 @@ proj = {"env": {"CLAUDE_PROJ_ONLY": "1"}, "hooks": {"PostToolUse": [{"matcher": 
     {"type": "command", "command": 'echo "$CLAUDE_PROJ_ONLY" | head -1'},
     {"type": "command", "command": 'echo "$CLAUDE_CONTEXT_WINDOW" | head -1'},
     {"type": "command", "command": 'echo "$CLAUDE_MANAGED_VAR" | head -1'},
+    {"type": "command", "command": 'echo "$CLAUDE_PLUGIN_DATA"'},
+    {"type": "command", "command": 'echo "$CLAUDE_PLUGIN_OPTION_TOKEN"'},
     {"type": "command", "command": f"{PY} {H}/shared_env.py"},
     {"type": "command", "command": f'{PY} "$CLAUDE_PROJECT_DIR"/hooks_p/projdir_swallow.py'},
 ]}]}}
@@ -171,6 +173,7 @@ CASES = [
     ("a disabled plugin (enabledPlugins false · defaultEnabled false) is not analyzed, only named", not any("plug_off.py" in l or "plug_dflt.py" in l for l in out.splitlines()) and "off@mk" in out and "dflt@mk" in out),
     ("frontmatter hooks are D0 (user skill, plugin skill) · 'hooks:' in the body is not", has("D0", "[global] fm") and has("D0", "[plugin:good] s1") and not has("D0", "nofm")),
     ("a non-Python script registered twice is analyzed once (one D6, one D2 INFO)", sum(" D6 twice.sh" in l for l in lines) == 1 and sum(" D2 " in l and "twice.sh" in l for l in lines) == 1),
+    ("D6 documented plugin variables are not caught ($CLAUDE_PLUGIN_DATA, $CLAUDE_PLUGIN_OPTION_<KEY>)", not any(" D6 " in l and ("CLAUDE_PLUGIN_OPTION_TOKEN" in l or "CLAUDE_PLUGIN_DATA" in l) for l in lines)),
     ("D3 a SessionEnd / InstructionsLoaded hook is flagged: its death is never recorded", has("D3", "SessionEnd · not recorded") and has("D3", "InstructionsLoaded · not recorded")),
     ("D3 an unmeasured event (PreCompact) is flagged as not measured", has("D3", "PreCompact · not measured")),
     ("D3 a measured, recorded event (PreToolUse) gets no note", not any(" D3 " in l and l.split(" D3 ", 1)[1].startswith("PreToolUse ·") for l in lines)),

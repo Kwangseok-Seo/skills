@@ -32,14 +32,20 @@ import warnings
 from collections import Counter, defaultdict
 from pathlib import Path
 
-# Variables Claude Code is documented to give a hook process (anything else is 'unverified' — judge)
-KNOWN_ENV = {"CLAUDE_PROJECT_DIR", "CLAUDE_ENV_FILE", "CLAUDE_PLUGIN_ROOT", "CLAUDE_CODE_REMOTE"}
+# Variables Claude Code is documented to give a hook process (hooks and plugins reference; anything else is 'unverified' — judge)
+KNOWN_ENV = {"CLAUDE_PROJECT_DIR", "CLAUDE_ENV_FILE", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "CLAUDE_CODE_REMOTE",
+             "CLAUDE_EFFORT", "CLAUDE_CODE_BRIDGE_SESSION_ID"}
+KNOWN_ENV_PREFIX = ("CLAUDE_PLUGIN_OPTION_",)
 # Whether a hook's death on an event reaches the transcript — measured with claude -p (Claude Code 2.1.336, Windows and macOS).
 # Not asked at run time: the only way to know is to make a hook die. Events in neither set have not been measured.
 DEATH_RECORDED = {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"}
 DEATH_UNRECORDED = {"SessionEnd", "InstructionsLoaded"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "Sessions", "out", "data", "target", "dist", "build"}
 findings: list[tuple[str, str, str, str]] = []  # (id, severity, target, evidence)
+
+
+def undocumented(names):
+    return {v for v in names if v not in KNOWN_ENV and not v.startswith(KNOWN_ENV_PREFIX)}
 
 
 def find(check, sev, target, evidence):
@@ -425,7 +431,7 @@ def main():
             find("D1", "HIGH", label, f"script not found: {script}")
             continue
         if inline:
-            for v in sorted(set(re.findall(r"\$\{?(CLAUDE_[A-Z_]+)", h["command"])) - KNOWN_ENV - h["env"]):
+            for v in sorted(undocumented(re.findall(r"\$\{?(CLAUDE_[A-Z_]+)", h["command"])) - h["env"]):
                 find("D6", "MED", label, f"inline command reads ${v} — not a documented variable. Hook input is stdin JSON · judge (check in a transcript whether it is set)")
             continue
         if not script:
@@ -465,7 +471,7 @@ def main():
                 tags[str(sp)] = r["tag"]
     # a script registered in several places is exempt only from the variables every one of those places defines
     for sp, (reads, allowed) in script_env.items():
-        for v in sorted(reads - KNOWN_ENV - allowed):
+        for v in sorted(undocumented(reads) - allowed):
             find("D6", "MED", sp.name, f"os.environ[{v!r}] — not a documented variable · judge" if sp.suffix == ".py" else f"reads ${v} — not a documented variable · judge")
     # every event not measured as recorded gets a note, so '0 recorded deaths' is never read as covering it
     for ev, n in sorted(Counter(h["event"] for h in hooks).items()):
