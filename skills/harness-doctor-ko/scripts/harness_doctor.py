@@ -49,7 +49,8 @@ def load_hooks(claude_home: Path, projects_root: Path | None):
         for p in sorted(projects_root.iterdir()):
             for n in ("settings.json", "settings.local.json"):
                 files.append((p.name, p / ".claude" / n))
-    hooks, scope_env = [], defaultdict(set)
+    roots = {p.name: p for p in projects_root.iterdir()} if projects_root else {}
+    hooks, scope_env = [], defaultdict(dict)
     for scope, f in files:
         if not f.is_file():
             continue
@@ -68,14 +69,24 @@ def load_hooks(claude_home: Path, projects_root: Path | None):
                         hooks.append({"scope": scope, "event": event, "matcher": g.get("matcher", ""),
                                       "command": h.get("command", ""), "timeout": h.get("timeout")})
     for h in hooks:
-        h["env"] = scope_env["global"] | scope_env[h["scope"]]
+        env = scope_env["global"] | scope_env[h["scope"]]
+        h["env"] = set(env)
+        # 셸이 명령을 풀 때 보는 것: 프로세스 환경, settings env, 프로젝트 폴더
+        h["vars"] = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"} | {k: str(v) for k, v in env.items()}
+        if h["scope"] in roots:
+            h["vars"]["CLAUDE_PROJECT_DIR"] = str(roots[h["scope"]])
     return hooks
 
 
 SCRIPT_EXT = (".py", ".ps1", ".sh", ".js", ".mjs", ".cjs", ".ts", ".rb")
 
 
-def parse_command(cmd: str):
+def expand_vars(s: str, env: dict) -> str:
+    """셸처럼 $VAR 와 ${VAR} 를 푼다. env 에 없는 이름은 쓴 그대로 둔다."""
+    return re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: env.get(m.group(1) or m.group(2), m.group(0)), s)
+
+
+def parse_command(cmd: str, env: dict | None = None):
     """(실행 파일, 스크립트 경로, inline 여부). 따옴표 경로 · Windows 역슬래시 경로를 다룬다."""
     try:
         toks = shlex.split(cmd.replace("\\", "/"), posix=True)
@@ -86,10 +97,10 @@ def parse_command(cmd: str):
     if script is None and exe.lower().endswith(SCRIPT_EXT):
         script = exe
     inline = script is None and bool(re.search(r"[|;&$`]|\bif\b", cmd))
-    # hook 을 실행하는 셸은 앞의 ~ 를 풀지만 Path() 는 풀지 않는다
-    exe = os.path.expanduser(exe)
+    # hook 을 실행하는 셸은 $VAR 와 앞의 ~ 를 풀지만 Path() 는 둘 다 풀지 않는다
+    exe = os.path.expanduser(expand_vars(exe, env or {}))
     if script:
-        script = os.path.expanduser(script)
+        script = os.path.expanduser(expand_vars(script, env or {}))
     return exe, script, inline
 
 
@@ -313,9 +324,13 @@ def main():
     literals, tags = {}, {}
     seen_scripts, py_env = {}, {}
     for h in hooks:
-        exe, script, inline = parse_command(h["command"])
+        exe, script, inline = parse_command(h["command"], h["vars"])
         label = f"[{h['scope']}] {h['event']}({h['matcher'] or '*'}) {Path(script).name if script else h['command'][:50]}"
         print(f"- {label}")
+        unresolved = [x for x in (exe, script) if x and "$" in x]
+        if unresolved and not inline:
+            find("D0", "INFO", label, f"경로에 진단기가 풀 수 없는 변수가 있다: {' '.join(unresolved)} — 분석하지 않았다 (전역 hook 의 $CLAUDE_PROJECT_DIR 는 실행되는 프로젝트에 따라 다르다) · 판단")
+            continue
         if not exists_exe(exe) and not inline:
             find("D1", "HIGH", label, f"실행 파일 없음: {exe} — 매번 exit 127")
         if script and not Path(script).exists():

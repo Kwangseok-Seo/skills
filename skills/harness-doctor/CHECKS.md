@@ -8,8 +8,8 @@ Survey-type: always exits 0. Every finding carries a severity, and `judge` when 
 
 | Check | Looks at | Where it came from |
 |---|---|---|
-| D0 | hooks it **could not analyze** (no script path in the command) | a mutation test found the checker itself silently skipping a hook with a quoted path |
-| D1 | interpreter · script exists (a leading `~` is expanded, as the shell does) | an experiment: a missing interpreter exits 127 on every call |
+| D0 | hooks it **could not analyze** (no script path in the command, or a path variable it cannot resolve — e.g. `$CLAUDE_PROJECT_DIR` in a global hook) | a mutation test found the checker itself silently skipping a hook with a quoted path |
+| D1 | interpreter · script exists. Paths are expanded as the shell does: `~`, `$VAR` / `${VAR}` from the environment and the settings `env`, and `$CLAUDE_PROJECT_DIR` as the project a project hook belongs to | an experiment: a missing interpreter exits 127 on every call |
 | D2 | a broad `except` that swallows with exit 0 (top level HIGH / inner MED). A try wrapping only reconfigure or a stderr write is excluded. **A stdout write is the hook's real work and is not excluded** | eight global hooks that all swallowed; a project hook that swallowed its own stdout write |
 | D3 | `hook_non_blocking_error` in transcripts (death records the model never sees) | an experiment: `exit 1` and a missing interpreter are both recorded — but only if the hook does not exit 0 first |
 | D4 | deny JSON mixed with exit 2 · a blocking hook with no TAG | one blocking hook used exit 2 while the rest used deny JSON |
@@ -29,8 +29,8 @@ Survey-type: always exits 0. Every finding carries a severity, and `judge` when 
 
 ## Tests
 
-- `tests/test_doctor.py` 22/22: catches fixtures shaped like the defects above, not the fixed shapes
-- `tests/mutate.py` 11/11: breaking each piece of check logic fails the tests. Mutation found two holes in the checker (it silently skipped quoted paths; `sys.exit(2)` was untested)
+- `tests/test_doctor.py` 26/26: catches fixtures shaped like the defects above, not the fixed shapes
+- `tests/mutate.py` 15/15: breaking each piece of check logic fails the tests. Mutation found two holes in the checker (it silently skipped quoted paths; `sys.exit(2)` was untested)
 
 ## Limits
 

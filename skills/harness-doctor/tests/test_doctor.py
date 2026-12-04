@@ -12,7 +12,7 @@ DOCTOR = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent.paren
 tmp = Path(tempfile.mkdtemp(prefix="doctor_"))
 home, proot = tmp / "claude", tmp / "projects"
 hooks = home / "hooks"
-for d in (hooks, home / "projects" / "p", proot / "proj" / ".claude", proot / "proj" / "tools", proot / "other" / ".claude"):
+for d in (hooks, home / "projects" / "p", proot / "proj" / ".claude", proot / "proj" / "tools", proot / "other" / ".claude", proot / "proj" / "hooks_p"):
     d.mkdir(parents=True)
 PY = sys.executable.replace("\\", "/")
 H = hooks.as_posix()
@@ -35,15 +35,21 @@ files = {
     "tilde_swallow.py": 'import sys, json\n\ndef main():\n    json.load(sys.stdin)\n    return 0\n\nif __name__ == "__main__":\n    try:\n        sys.exit(main())\n    except Exception:\n        sys.exit(0)\n',
     "shared_env.py": 'import os, sys\nos.environ.get("CLAUDE_PROJ_ONLY")\nsys.exit(0)\n',
 }
+for n in ("home_swallow.py", "envdir_swallow.py"):
+    files[n] = files["old_swallow.py"]
 for n, s in files.items():
     (hooks / n).write_text(s, encoding="utf-8")
+(proot / "proj" / "hooks_p" / "projdir_swallow.py").write_text(files["old_swallow.py"], encoding="utf-8")
 
-settings = {"env": {"CLAUDE_CONTEXT_WINDOW": "1000000"}, "hooks": {
+settings = {"env": {"CLAUDE_CONTEXT_WINDOW": "1000000", "HOOKS_DIR": H}, "hooks": {
     "SessionStart": [{"matcher": "", "hooks": [
         {"type": "command", "command": f"{PY} {H}/old_swallow.py"},
         {"type": "command", "command": f'{PY} "{H}/clean.py"'},          # quoted path
         {"type": "command", "command": f"C:/nope/python.exe {H}/clean.py"},  # missing interpreter
         {"type": "command", "command": f"{PY} {H}/stdout_swallow.py"},
+        {"type": "command", "command": f"{PY} $HOME/claude/hooks/home_swallow.py"},
+        {"type": "command", "command": f'{PY} "${{HOOKS_DIR}}/envdir_swallow.py"'},
+        {"type": "command", "command": f'{PY} "$CLAUDE_PROJECT_DIR"/hooks_p/proj_rel.py'},
     ]}],
     "PreToolUse": [
         {"matcher": "Agent", "hooks": [{"type": "command", "command": f"{PY} {H}/inner_swallow.py"},
@@ -60,11 +66,13 @@ proj = {"env": {"CLAUDE_PROJ_ONLY": "1"}, "hooks": {"PostToolUse": [{"matcher": 
     {"type": "command", "command": 'echo "$CLAUDE_PROJ_ONLY" | head -1'},
     {"type": "command", "command": 'echo "$CLAUDE_CONTEXT_WINDOW" | head -1'},
     {"type": "command", "command": f"{PY} {H}/shared_env.py"},
+    {"type": "command", "command": f'{PY} "$CLAUDE_PROJECT_DIR"/hooks_p/projdir_swallow.py'},
 ]}]}}
 (proot / "proj" / ".claude" / "settings.json").write_text(json.dumps(proj), encoding="utf-8")
 other = {"hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [
     {"type": "command", "command": 'echo "$CLAUDE_PROJ_ONLY" | head -1'},
     {"type": "command", "command": f"{PY} {H}/shared_env.py"},
+    {"type": "command", "command": f'{PY} "$CLAUDE_PROJECT_DIR"/hooks_p/projdir_swallow.py'},
 ]}]}}
 (proot / "other" / ".claude" / "settings.json").write_text(json.dumps(other), encoding="utf-8")
 (proot / "proj" / "tools" / "dash.py").write_text('BLOCKED = "this command will not run as written"\n', encoding="utf-8")
@@ -76,7 +84,7 @@ other = {"hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [
 
 p = subprocess.run([sys.executable, "-X", "utf8", str(DOCTOR), "--claude-home", str(home), "--projects-root", str(proot)],
                    capture_output=True, text=True, encoding="utf-8",
-                   env={**os.environ, "HOME": str(tmp), "USERPROFILE": str(tmp)})  # ~ = tmp (Windows Python reads USERPROFILE)
+                   env={**os.environ, "HOME": str(tmp), "USERPROFILE": str(tmp), "CLAUDE_PROJECT_DIR": str(tmp)})  # ~ = tmp (Windows Python reads USERPROFILE)
 out = p.stdout
 lines = [l for l in out.splitlines() if l.startswith("- ") and (" D" in l[:12])]
 
@@ -93,7 +101,7 @@ CASES = [
     ("D1 missing interpreter", has("D1", "clean.py") or any("D1" in l for l in lines)),
     ("a quoted-path hook is analyzed too (two clean.py lines · nothing skipped)",
      sum(l.startswith("- [") and "SessionStart(*) clean.py" in l for l in out.splitlines()) == 2
-     and not any(" D0 " in l for l in lines)),
+     and not any(" D0 " in l and "clean.py" in l for l in lines)),
     ("D4 deny JSON mixed with exit 2 (return 2)", has("D4", "mixed.py") and "together" in out),
     ("D4 deny JSON mixed with exit 2 (sys.exit(2))", has("D4", "exit2.py")),
     ("D4 block without a tag", "no unique tag (TAG constant)" in out),
@@ -108,6 +116,11 @@ CASES = [
     ("D6 a project's env covers its own hooks", not any(" D6 [proj]" in l and "CLAUDE_PROJ_ONLY" in l for l in lines)),
     ("D6 a project's env does not reach another project's hooks", any(" D6 [other]" in l and "CLAUDE_PROJ_ONLY" in l for l in lines)),
     ("D6 a script shared by two projects is exempt only where every registration defines the variable", has("D6", "shared_env.py")),
+    ("$CLAUDE_PROJECT_DIR in a project hook resolves to that project (analyzed, no D1)", not any(" D1 [proj]" in l and "projdir_swallow.py" in l for l in lines) and any("HIGH D2 projdir_swallow.py" in l for l in lines)
+     and any(" D1 [other]" in l and "projdir_swallow.py" in l for l in lines)),  # other has no hooks_p: resolved per project
+    ("$HOME in a path resolves from the environment", not has("D1", "home_swallow.py") and any("HIGH D2 home_swallow.py" in l for l in lines)),
+    ("${VAR} from the settings env resolves in a path", not has("D1", "envdir_swallow.py") and any("HIGH D2 envdir_swallow.py" in l for l in lines)),
+    ("a global hook's $CLAUDE_PROJECT_DIR path is D0 (unresolved), not D1", has("D0", "proj_rel.py") and not has("D1", "proj_rel.py")),
     ("D3 death history", has("D3", "PreToolUse:Bash")),
     ("exit 0 (survey-type)", p.returncode == 0),
 ]

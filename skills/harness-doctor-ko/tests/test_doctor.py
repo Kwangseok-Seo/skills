@@ -12,7 +12,7 @@ DOCTOR = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent.paren
 tmp = Path(tempfile.mkdtemp(prefix="doctor_"))
 home, proot = tmp / "claude", tmp / "projects"
 hooks = home / "hooks"
-for d in (hooks, home / "projects" / "p", proot / "proj" / ".claude", proot / "proj" / "tools", proot / "other" / ".claude"):
+for d in (hooks, home / "projects" / "p", proot / "proj" / ".claude", proot / "proj" / "tools", proot / "other" / ".claude", proot / "proj" / "hooks_p"):
     d.mkdir(parents=True)
 PY = sys.executable.replace("\\", "/")
 H = hooks.as_posix()
@@ -35,15 +35,21 @@ files = {
     "tilde_swallow.py": 'import sys, json\n\ndef main():\n    json.load(sys.stdin)\n    return 0\n\nif __name__ == "__main__":\n    try:\n        sys.exit(main())\n    except Exception:\n        sys.exit(0)\n',
     "shared_env.py": 'import os, sys\nos.environ.get("CLAUDE_PROJ_ONLY")\nsys.exit(0)\n',
 }
+for n in ("home_swallow.py", "envdir_swallow.py"):
+    files[n] = files["old_swallow.py"]
 for n, s in files.items():
     (hooks / n).write_text(s, encoding="utf-8")
+(proot / "proj" / "hooks_p" / "projdir_swallow.py").write_text(files["old_swallow.py"], encoding="utf-8")
 
-settings = {"env": {"CLAUDE_CONTEXT_WINDOW": "1000000"}, "hooks": {
+settings = {"env": {"CLAUDE_CONTEXT_WINDOW": "1000000", "HOOKS_DIR": H}, "hooks": {
     "SessionStart": [{"matcher": "", "hooks": [
         {"type": "command", "command": f"{PY} {H}/old_swallow.py"},
         {"type": "command", "command": f'{PY} "{H}/clean.py"'},          # 따옴표 경로
         {"type": "command", "command": f"C:/nope/python.exe {H}/clean.py"},  # 없는 실행 파일
         {"type": "command", "command": f"{PY} {H}/stdout_swallow.py"},
+        {"type": "command", "command": f"{PY} $HOME/claude/hooks/home_swallow.py"},
+        {"type": "command", "command": f'{PY} "${{HOOKS_DIR}}/envdir_swallow.py"'},
+        {"type": "command", "command": f'{PY} "$CLAUDE_PROJECT_DIR"/hooks_p/proj_rel.py'},
     ]}],
     "PreToolUse": [
         {"matcher": "Agent", "hooks": [{"type": "command", "command": f"{PY} {H}/inner_swallow.py"},
@@ -60,11 +66,13 @@ proj = {"env": {"CLAUDE_PROJ_ONLY": "1"}, "hooks": {"PostToolUse": [{"matcher": 
     {"type": "command", "command": 'echo "$CLAUDE_PROJ_ONLY" | head -1'},
     {"type": "command", "command": 'echo "$CLAUDE_CONTEXT_WINDOW" | head -1'},
     {"type": "command", "command": f"{PY} {H}/shared_env.py"},
+    {"type": "command", "command": f'{PY} "$CLAUDE_PROJECT_DIR"/hooks_p/projdir_swallow.py'},
 ]}]}}
 (proot / "proj" / ".claude" / "settings.json").write_text(json.dumps(proj), encoding="utf-8")
 other = {"hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [
     {"type": "command", "command": 'echo "$CLAUDE_PROJ_ONLY" | head -1'},
     {"type": "command", "command": f"{PY} {H}/shared_env.py"},
+    {"type": "command", "command": f'{PY} "$CLAUDE_PROJECT_DIR"/hooks_p/projdir_swallow.py'},
 ]}]}}
 (proot / "other" / ".claude" / "settings.json").write_text(json.dumps(other), encoding="utf-8")
 (proot / "proj" / "tools" / "dash.py").write_text('BLOCKED = "이 명령은 쓴 대로 실행되지 않는다"\n', encoding="utf-8")
@@ -76,7 +84,7 @@ other = {"hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [
 
 p = subprocess.run([sys.executable, "-X", "utf8", str(DOCTOR), "--claude-home", str(home), "--projects-root", str(proot)],
                    capture_output=True, text=True, encoding="utf-8",
-                   env={**os.environ, "HOME": str(tmp), "USERPROFILE": str(tmp)})  # ~ = tmp (Windows Python reads USERPROFILE)
+                   env={**os.environ, "HOME": str(tmp), "USERPROFILE": str(tmp), "CLAUDE_PROJECT_DIR": str(tmp)})  # ~ = tmp (Windows Python reads USERPROFILE)
 out = p.stdout
 lines = [l for l in out.splitlines() if l.startswith("- ") and (" D" in l[:12])]
 
@@ -93,7 +101,7 @@ CASES = [
     ("D1 없는 실행 파일", has("D1", "clean.py") or any("D1" in l for l in lines)),
     ("따옴표 경로 hook 도 분석됨 (clean.py 두 줄 · 건너뜀 없음)",
      sum(l.startswith("- [") and "SessionStart(*) clean.py" in l for l in out.splitlines()) == 2
-     and not any(" D0 " in l for l in lines)),
+     and not any(" D0 " in l and "clean.py" in l for l in lines)),
     ("D4 deny JSON + exit 2 혼용 (return 2)", has("D4", "mixed.py") and "함께" in out),
     ("D4 deny JSON + exit 2 혼용 (sys.exit(2))", has("D4", "exit2.py")),
     ("D4 태그 없는 차단", "태그(TAG 상수)가 없다" in out),
@@ -108,6 +116,11 @@ CASES = [
     ("D6 프로젝트 env 는 그 프로젝트 hook 을 덮는다", not any(" D6 [proj]" in l and "CLAUDE_PROJ_ONLY" in l for l in lines)),
     ("D6 프로젝트 env 는 다른 프로젝트 hook 에 닿지 않는다", any(" D6 [other]" in l and "CLAUDE_PROJ_ONLY" in l for l in lines)),
     ("D6 두 프로젝트가 공유한 스크립트는 모든 등록처가 정의한 변수만 면제", has("D6", "shared_env.py")),
+    ("프로젝트 hook 의 $CLAUDE_PROJECT_DIR 는 그 프로젝트로 푼다 (분석됨, D1 없음)", not any(" D1 [proj]" in l and "projdir_swallow.py" in l for l in lines) and any("HIGH D2 projdir_swallow.py" in l for l in lines)
+     and any(" D1 [other]" in l and "projdir_swallow.py" in l for l in lines)),  # other has no hooks_p: resolved per project
+    ("경로의 $HOME 은 환경에서 푼다", not has("D1", "home_swallow.py") and any("HIGH D2 home_swallow.py" in l for l in lines)),
+    ("settings env 의 ${VAR} 를 경로에서 푼다", not has("D1", "envdir_swallow.py") and any("HIGH D2 envdir_swallow.py" in l for l in lines)),
+    ("전역 hook 의 $CLAUDE_PROJECT_DIR 경로는 D1 이 아니라 D0 (풀 수 없음)", has("D0", "proj_rel.py") and not has("D1", "proj_rel.py")),
     ("D3 사망 이력", has("D3", "PreToolUse:Bash")),
     ("exit 0 (조사형)", p.returncode == 0),
 ]
