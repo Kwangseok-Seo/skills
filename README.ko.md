@@ -1,6 +1,6 @@
 # skills
 
-> 다국어 Claude Code skills 모음. 메모리 통합용 `dream`, 이어받기 가능한 세션 봉인용 `session-seal`, GATE 기반 세션 회고용 `session-retro`, 가치 판정 후 HTML 시각화 변환용 `to-html`, 자율성 다이얼로 체크리스트를 커밋까지 몰고 가는 `task-routine`, 변경의 줄마다 뜻을 비교하는 `meaning-diff`, hook 이 살아서 일하는지 진단하는 `harness-doctor`.
+> 다국어 Claude Code skills 모음. 메모리 통합용 `dream`, 이어받기 가능한 세션 봉인용 `session-seal`, GATE 기반 세션 회고용 `session-retro`, 가치 판정 후 HTML 시각화 변환용 `to-html`, 자율성 다이얼로 체크리스트를 커밋까지 몰고 가는 `task-routine`, 변경의 줄마다 뜻을 비교하는 `meaning-diff`, hook 이 살아서 일하는지 진단하는 `harness-doctor`, task-routine 세션 여럿을 한 topic 으로 병렬 조율하는 `topic-routine`.
 
 [Claude Code](https://docs.claude.com/en/docs/claude-code) 용 skills 모음을 단일 plugin 으로 publish 한 저장소. 각 skill 은 영어판과 한국어판 두 변형으로 제공되어, 실제로 에이전트에게 말하는 언어에 맞춰 깔끔하게 트리거된다.
 
@@ -35,6 +35,8 @@ cp -r skills/skills/meaning-diff     ~/.claude/skills/meaning-diff
 cp -r skills/skills/meaning-diff-ko  ~/.claude/skills/meaning-diff-ko
 cp -r skills/skills/harness-doctor     ~/.claude/skills/harness-doctor
 cp -r skills/skills/harness-doctor-ko  ~/.claude/skills/harness-doctor-ko
+cp -r skills/skills/topic-routine      ~/.claude/skills/topic-routine
+cp -r skills/skills/topic-routine-ko   ~/.claude/skills/topic-routine-ko
 ```
 
 PowerShell (Windows):
@@ -55,6 +57,8 @@ Copy-Item -Recurse skills/skills/meaning-diff     ~/.claude/skills/meaning-diff
 Copy-Item -Recurse skills/skills/meaning-diff-ko  ~/.claude/skills/meaning-diff-ko
 Copy-Item -Recurse skills/skills/harness-doctor     ~/.claude/skills/harness-doctor
 Copy-Item -Recurse skills/skills/harness-doctor-ko  ~/.claude/skills/harness-doctor-ko
+Copy-Item -Recurse skills/skills/topic-routine      ~/.claude/skills/topic-routine
+Copy-Item -Recurse skills/skills/topic-routine-ko   ~/.claude/skills/topic-routine-ko
 ```
 
 ## 제공 Skills
@@ -75,6 +79,8 @@ Copy-Item -Recurse skills/skills/harness-doctor-ko  ~/.claude/skills/harness-doc
 | `meaning-diff-ko`  | ko   | `meaning-diff` 의 한국어 변형                                                       |
 | `harness-doctor`   | en   | hook 이 살아 있는지 진단 — 읽기 전용 진단, 판단 항목은 실험으로, 경고 전달률 측정    |
 | `harness-doctor-ko`| ko   | `harness-doctor` 의 한국어 변형                                                     |
+| `topic-routine`    | en   | 연관 task 를 herdr 탭의 병렬 task-routine 세션으로, 감시기 스크립트가 조율      |
+| `topic-routine-ko` | ko   | `topic-routine` 의 한국어 변형                                                      |
 
 ### `dream` 이 무엇을 하는가
 
@@ -171,6 +177,12 @@ diff 는 글자가 바뀐 줄을 보여 준다. 리뷰어에게 필요한 것은
 hook 은 결정론적이지만 죽거나 어긋나면 조용하다: 예외를 `exit 0` 으로 삼킨 hook, 아무도 안 채우는 환경변수를 읽는 hook, 집행하는 rule 과 다른 문턱으로 울리는 경고, hook 문구를 복제해 세는 계기판 — 모두 정상 출력과 exit 0 을 낸다. `harness-doctor` 는 hook 을 실행하지 않는 읽기 전용 스크립트로 시작해(hook 소스 정적 분석, transcript 의 `hook_non_blocking_error` 집계, 환경 프로브), 판단이 필요한 항목은 작은 실험으로 확정하고, 경고형 hook 이 사용자에게 닿는지 transcript 에서 재며, 고치기는 항목마다 승인받은 것만 한다.
 
 한 머신의 두 대상에 돌려 가며 만들었다. 두 번째 대상인 프로젝트 hook 이 첫 대상에선 필요 없던 점검 다섯 개를 더했고, repo 다섯 개가 공유하는 SessionEnd hook 이 오류를 stderr 에 찍고 exit 0 으로 끝나 아무도 본 적이 없다는 것, 포매터 hook 이 읽던 `$CLAUDE_TOOL_INPUT` 이 실험해 보니 늘 비어 있어 그 hook 이 한 번도 돈 적이 없다는 것을 찾았다. 점검 항목과 그 출처는 스킬 안의 `CHECKS.md` 에 있다.
+
+### `topic-routine` 이 무엇을 하는가
+
+`topic-routine` 은 연관된 task 여럿 — 한 repo 안이거나, API·이벤트 계약으로 이어진 여러 repo 에 걸친 — 을 병렬 `task-routine` 세션으로 돌린다. 세션마다 herdr 터미널 탭 하나이고, 사람이 보는 master 세션 하나가 조율한다. 세션이 subagent 가 아니라 터미널이라 hard stop 질문이 사람에게 바로 오고, master 는 그 질문에 답하지 않는다. 함께 실린 감시기 스크립트(파이썬, 의존성 없음)가 기계적인 일을 한다: 세션을 최대 셋까지 열고, 5초마다 살피고, 충돌하는 상류의 task 전문과 diff 를 하류 세션에 보내고, 계약 짝 사이에 인터페이스 diff 를 중계하고, 상류가 커밋하면 하류에 *합치기 작업*을 준다 — 그 작업은 task-routine 자신의 설계·verify·리뷰·커밋을 거친다. 사람이나 master 가 할 일(질문, 죽은 세션, 커밋 없는 상류)이 생기면 사유 코드로 끝나고, master 는 처리한 뒤 다시 띄운다. 마지막은 repo 별 통합 브랜치와, 모든 repo·task 를 한 번에 보는 교차 리뷰다. blocking 지적은 제공 쪽부터 새 task 로 돌려보낸다.
+
+herdr(`hc`)와 checkpoint 에 `pending_stop` 을 기록하는 `task-routine` 이 필요하다. 스킬의 규칙은 모두 충돌하도록 만든 장난감 과제의 실측에서 왔다(각 1~3회, `references/evidence.md`): 합치기를 task 로 주자 수용 16/16 을 세 번 지키며 merge 때문의 질문이 0이었고, "합쳐라" 메시지는 매번 질문 하나를 낳았다. 인터페이스 diff 중계는 두 서비스의 계약을 조율 없는 6/13 에서 13/13 으로 올렸다.
 
 ## 왜 ko / en 을 따로 분리했나?
 

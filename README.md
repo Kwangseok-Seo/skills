@@ -1,6 +1,6 @@
 # skills
 
-> Multilingual Claude Code skills. `dream` for memory consolidation, `session-seal` for resumable session snapshots, `session-retro` for gated session retrospectives, `to-html` for gated HTML visualization, `task-routine` for driving a checklist to commits with an autonomy dial, `meaning-diff` for reviewing what each line of a change means, `harness-doctor` for checking that your hooks are alive and doing their job.
+> Multilingual Claude Code skills. `dream` for memory consolidation, `session-seal` for resumable session snapshots, `session-retro` for gated session retrospectives, `to-html` for gated HTML visualization, `task-routine` for driving a checklist to commits with an autonomy dial, `meaning-diff` for reviewing what each line of a change means, `harness-doctor` for checking that your hooks are alive and doing their job, `topic-routine` for running several task-routine sessions in parallel as one coordinated topic.
 
 A small, opinionated collection of [Claude Code](https://docs.claude.com/en/docs/claude-code) skills published as a single plugin. Each skill ships in two language variants — English and Korean — so the one that matches how you actually talk to your agent triggers cleanly.
 
@@ -35,6 +35,8 @@ cp -r skills/skills/meaning-diff     ~/.claude/skills/meaning-diff
 cp -r skills/skills/meaning-diff-ko  ~/.claude/skills/meaning-diff-ko
 cp -r skills/skills/harness-doctor     ~/.claude/skills/harness-doctor
 cp -r skills/skills/harness-doctor-ko  ~/.claude/skills/harness-doctor-ko
+cp -r skills/skills/topic-routine      ~/.claude/skills/topic-routine
+cp -r skills/skills/topic-routine-ko   ~/.claude/skills/topic-routine-ko
 ```
 
 PowerShell (Windows):
@@ -55,6 +57,8 @@ Copy-Item -Recurse skills/skills/meaning-diff     ~/.claude/skills/meaning-diff
 Copy-Item -Recurse skills/skills/meaning-diff-ko  ~/.claude/skills/meaning-diff-ko
 Copy-Item -Recurse skills/skills/harness-doctor     ~/.claude/skills/harness-doctor
 Copy-Item -Recurse skills/skills/harness-doctor-ko  ~/.claude/skills/harness-doctor-ko
+Copy-Item -Recurse skills/skills/topic-routine      ~/.claude/skills/topic-routine
+Copy-Item -Recurse skills/skills/topic-routine-ko   ~/.claude/skills/topic-routine-ko
 ```
 
 ## Available skills
@@ -75,6 +79,8 @@ Copy-Item -Recurse skills/skills/harness-doctor-ko  ~/.claude/skills/harness-doc
 | `meaning-diff-ko`  | ko   | Korean variant of `meaning-diff`                                                  |
 | `harness-doctor`   | en   | Checks hooks are alive — read-only diagnosis, experiments for judgment calls, warning relay rates |
 | `harness-doctor-ko`| ko   | Korean variant of `harness-doctor`                                                |
+| `topic-routine`    | en   | Runs related tasks as parallel task-routine sessions in herdr tabs, coordinated by a watcher script |
+| `topic-routine-ko` | ko   | Korean variant of `topic-routine`                                                 |
 
 ### `dream` — what it does
 
@@ -171,6 +177,12 @@ On a trading bot's "don't close below the third entry" guard, the first prototyp
 Hooks are deterministic, but when they die or drift they are silent: a hook that swallows its exception with `exit 0`, one that reads an environment variable nobody sets, a warning that fires on a different threshold than the rule it enforces, a dashboard that counts a hook by copying its wording — all print normal output and exit 0. `harness-doctor` starts from a read-only script that never runs a hook (statically analyzes hook sources, counts `hook_non_blocking_error` records in transcripts, probes the environment), settles each judgment call with a small experiment, measures from transcripts whether warning hooks ever reach the user, and fixes only what you approve, item by item.
 
 It was built against two targets on one machine. The second — project-level hooks — added five checks the first never needed, and turned up a SessionEnd hook shared by five repositories that printed its errors to stderr and then exited 0 (so nobody ever saw them), and a formatter hook that read `$CLAUDE_TOOL_INPUT`, which an experiment showed is always empty: the hook had never run once. What each check looks for and where it came from is in `CHECKS.md` inside the skill.
+
+### `topic-routine` — what it does
+
+`topic-routine` runs several related tasks at once — in one repo, or across repos linked by an API or event contract — as parallel `task-routine` sessions, each in its own herdr terminal tab, from one master session you watch. Sessions are terminals rather than subagents so their hard-stop questions reach you directly; the master never answers them. A bundled watcher script (Python, no dependencies) does the mechanical part: it opens at most three sessions, polls them every 5 seconds, sends a downstream session the full task text and diff of an upstream it conflicts with, relays interface diffs between contract partners, and — once an upstream has committed — gives the downstream a *merge task* that goes through task-routine's own design, verify, review and commit. Whenever a person or the master has to act (a question, a dead session, an upstream without a commit) it exits with a reason code, and the master restarts it after acting. The topic ends with an integration branch per repo and one cross review over every repo and task; blocking findings go back as new tasks, provider side first.
+
+Requires herdr (`hc`) and a `task-routine` that records `pending_stop` in its checkpoint. Each rule in the skill came from a measured run on toy suites built to conflict (1–3 runs each, in `references/evidence.md`): merge-as-a-task kept acceptance at 16/16 three times with no question caused by the merge, where a "merge it" message cost a question every time; relaying interface diffs took a two-service contract from 6/13 uncoordinated to 13/13.
 
 ## Why ko / en variants?
 
