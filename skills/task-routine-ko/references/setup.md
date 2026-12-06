@@ -29,8 +29,8 @@ auto       auto-eligible 전부 알아서 진행 — 기본값이 아니고, 절
 파일 둘. 프로젝트가 전역을 이기되 **키 단위**다 — `verify.command` 하나만 적은 프로젝트도 전역의 자율성 레벨을 그대로 물려받는다. 좋든 싫든 물려받는다: 어떤 키가 아래 표의 어느 쪽에서 올 수 있는지는 `SKILL.md` 의 신뢰 분리가 정하고, 어떤 repo 도 그걸 다시 협상할 수 없다.
 
 ```
-~/.claude/task-routine/config.json     전역 — 위저드가 쓴다
-<repo>/.claude/task-routine.json       프로젝트 — 선택, 커밋해서 팀과 공유
+<state>/config.json                전역 — 위저드가 쓴다
+<repo>/.claude/task-routine.json   프로젝트 — 선택, 커밋해서 팀과 공유
 ```
 
 ```json

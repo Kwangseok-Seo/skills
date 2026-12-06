@@ -3,14 +3,14 @@
 > 결정 레코드나 체크포인트를 쓸 때, 또는 로그를 분석할 때 읽는다. 이 로그가 다이얼 올리기를 기분이 아니라 증거로부터의 논증으로 만들고, 체크포인트가 `--resume` 을 의미 있게 만든다.
 
 ```
-~/.claude/task-routine/<project-slug>/decisions.jsonl
+<state>/<project-slug>/decisions.jsonl
 ```
 
 `<project-slug>` 은 **repo 루트의 basename 을 32자로 자른 것 + 하이픈 + 그 루트 전체 경로의 SHA-256 앞 8자리 hex** 다 — `auto-trial-9f3a1c2e`. 루트는 실행이 호출된 경로가 아니라 `git rev-parse --show-toplevel` 에서 가져온다. 같은 repo 를 두 경로로 접근해도 로그가 둘로 갈리지 않게.
 
 **경로 전체의 구분자를 치환한 것이 아니다.** 그러면 상태 경로 길이가 repo 깊이에 비례해 자라고, Windows 에서 `MAX_PATH` 를 넘는다: 실측으로 260자에서 셸은 `decisions.jsonl` 을 쓰는데 파이썬 리더는 그 파일이 없다고 답한다 — 로그가 디스크에 있는 프로젝트에 `report` 가 빈 스코어카드를 찍는다. 같은 내용이 157자에서는 정상으로 읽힌다. 옛 이름으로 남은 디렉터리는 옮기지도 합치지도 않는다. 거기 있다고 한 번 말해서, 증거를 조용히 처음부터 다시 쌓는 대신 의도적으로 옮겨 갈 수 있게 한다.
 
-`TASK_ROUTINE_DIR` 로 루트를 바꾼다. 언제나 repo 밖이다 — 파일을 스테이징하는 무인 실행이 자기 로그를 커밋할 수 있으면 안 된다.
+`<state>` 는 `SKILL.md` §Runtime layout 대로 정한다 — `TASK_ROUTINE_DIR` 가 설정돼 있는 동안 기본 경로는 쓰지 않는다. 언제나 repo 밖이다 — 파일을 스테이징하는 무인 실행이 자기 로그를 커밋할 수 있으면 안 된다.
 
 ## 레코드 두 종류, 한 줄을 두 번 고치는 일은 없다
 
@@ -71,7 +71,7 @@
 다른 파일, 다른 규칙: 로그는 append-only 이력이고 체크포인트는 **덮어쓰는 현재 상태**다. 중단과 재개는 별개의 호출이므로, 이 스키마는 둘 사이의 계약이다 — 앞이 쓴 것을 뒤가 읽을 수 있어야 한다.
 
 ```jsonc
-// ~/.claude/task-routine/<project-slug>/run-<run_id>.json — 단위마다 제자리 갱신
+// <state>/<project-slug>/run-<run_id>.json — 단위마다 제자리 갱신
 {
   "version": 1,
   "run_id": "20260816T0914Z-a3f",   // 실행 시작 시각(UTC) + 무작위 3글자 — 로그가 쓰는 id 와 같다
@@ -98,6 +98,8 @@
                               "tdd_behaviours": 0, "tdd_attempts": 0,
                               "consecutive_environmental": 0, "consecutive_unusable_verdicts": 0 }
   },
+  "pending_stop": { "prompt": "H4-security", "unit": "t4",   // 이 실행이 기다리는 질문, 없으면 null
+                    "options": ["proceed", "skip task", "stop run"] },
   "pending_completions": []         // Phase 4 반영을 기다리는 원격 완료 — 그리고 시도했다가 실패한
 }                                   // 로컬은 Step 3 에서 바로 써 내려가기 때문
 }
@@ -110,6 +112,7 @@
 - **그룹 단위는 worker 를 기록한다.** 재개는 `state` 가 `returned`·`merged` 가 아닌 worker 만 다시 띄우고, 이미 있는 브랜치는 재사용하지 다시 만들지 않는다. 이것이 없으면 그룹 도중에 발동한 브레이크가 끝난 worker 의 브랜치를 버리거나 두 번 머지한다.
 - **`SKILL.md` 스코프 표에 이름이 오른 모든 카운터가 그 표가 지정한 스코프로 여기에 있다** — 동기화할 목록이 아니라 규칙으로: `build_iterations` 와 `start_commit` 은 단위에, `design_rounds` · `reviewer_invocations` · `tdd_behaviours` · `tdd_attempts` 는 항목에, `consecutive_failures` 는 최상위에. 연속 2회 정지들도 카운터다(`BUILD-LOOP.md` §2c 의 `consecutive_environmental`, `DESIGN-LOOP.md` §1d 의 `consecutive_unusable_verdicts`) — 중단을 넘으며 0으로 돌아가는 카운터는 영원히 발동하지 않는 정지다. 카운터를 잘못된 층에 저장하는 것이 재개가 항목에 새 예산을 조용히 쥐여 주는 경로다.
 - `--resume` 은 이 프로젝트의 가장 최근 체크포인트를 읽고 **status 가 `pending` 인 첫 단위**부터 잇는다. `capped`·`skipped`·`unverified` 단위는 끝난 것이지 재시도 대상이 아니다. `pending` 단위가 하나도 없는 체크포인트는 완료된 실행이다 — 그렇게 말하고 멈춘다, **`pending_completions` 가 비어 있지 않은 경우만 빼고.** 그때는 Phase 4 의 일괄 반영으로 재진입하고 그 외에는 아무것도 하지 않는다. 여기 저장된 레벨은 권한이 **아니다**: 무인 재개에는 `--auto` 를 다시 붙여야 한다. 무인은 언제나 명시적 선택이기 때문이다.
+- **`pending_stop` 은 실행이 기다리는 질문을 가리킨다 — 기다리는 것이 없으면 `null`.** `prompt` 는 결정의 `step_id`(`H4-security`, `S1-design`, …), 브레이크라면 `SKILL.md` 브레이크 표의 이름이다. `unit` 은 그 질문이 속한 unit, unit 사이에서 물은 것이면 `null`. `options` 는 낸 그대로의 선택지다. **그 질문에 답을 받지 못한 채 턴을 끝내기 전에** 쓴다 — 질문 도구로 냈든 아니든. 그래야 읽는 쪽이 사람에게 답할 몫이 있는지를 화면에서 추측하지 않는다. 답을 기록하는 같은 쓰기에서 `null` 로 되돌린다. `--resume` 에서 `pending_stop` 이 `null` 이 아니면 **다른 무엇보다 먼저 그 질문을 다시 낸다**: resume 명령은 그 답이 아니고(`references/autonomy.md`), 그 사이 트리가 바뀌었을 수 있으니 질문의 시험을 다시 돌린다 — 지난 결과를 재생하지 않는다. 시각은 넣지 않는다: 실측(2026-12-06), 12:56 과 12:58 에 낸 질문에 세션이 `asked_at` 13:04, `reasked_at` 13:20 을 적었다 — 모델이 쓰는 시각은 추측이다. 이 필드가 있는 이유: 세션을 지켜보는 오케스트레이터가 "사람을 위해 멈춤" 과 "멈춤" 을 구분하지 못했다. 세션이 H4 정지를 본문으로 남겼고, 멀티플렉서는 `done` 이라 했고, 체크포인트에는 이유가 없었다 — 그 세션이 이유를 적으려고 바로 이 필드를 지어냈다.
 - **끝난 실행의 체크포인트는 지우지 않고 남긴다.** 다음 실행이 선행 분석으로 읽는 것이 이 파일이고(`PHASE-FORMAT.md` §Phase 1), 정렬과 그룹핑이 오직 여기에만 있다 — 성공했다고 지우면 신선도 표가 재사용하라고 추천하는 바로 그 기록을 지우는 것이다. 같은 `source_ref` 의 오래된 체크포인트는 정리해도 되고, 최신 것만 남기면 된다.
 - `pending_completions` 가 비지 않은 동안에는 어떤 것도 끝난 것으로 치지 않는다.
 

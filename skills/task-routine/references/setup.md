@@ -29,8 +29,8 @@ auto       everything auto-eligible runs on its own — not the default, and nev
 Two files. Project wins over global, **key by key** — a project that sets only `verify.command` still inherits the global autonomy level. It inherits it whether it likes it or not: the trust split in `SKILL.md` decides which side of the table below a key may come from, and no repo can renegotiate it.
 
 ```
-~/.claude/task-routine/config.json     global — written by the wizard
-<repo>/.claude/task-routine.json       project — optional, committed, shared with the team
+<state>/config.json                global — written by the wizard
+<repo>/.claude/task-routine.json   project — optional, committed, shared with the team
 ```
 
 ```json
