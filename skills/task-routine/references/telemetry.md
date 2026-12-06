@@ -3,14 +3,14 @@
 > Read when writing a decision record or a checkpoint, or when analysing the log. The log is what makes raising the dial an argument from evidence rather than a mood; the checkpoint is what makes `--resume` mean anything.
 
 ```
-~/.claude/task-routine/<project-slug>/decisions.jsonl
+<state>/<project-slug>/decisions.jsonl
 ```
 
 `<project-slug>` is the **basename of the repo root, cut to 32 characters, then a hyphen and the first 8 hex characters of a SHA-256 of that root's full path** — `auto-trial-9f3a1c2e`. Take the root from `git rev-parse --show-toplevel`, not from the path the run was invoked with, so the same repo reached two ways does not accumulate two logs.
 
 **Not the full path with separators replaced.** That makes the state path grow with the repo's depth, and on Windows it crosses `MAX_PATH`: measured, at 260 characters the shell writes `decisions.jsonl` and a Python reader reports that file does not exist, so `report` prints an empty scorecard for a project whose log is on disk — the same content at 157 characters reads fine. A directory left by the old naming is not moved or merged; say once that it is there, so its evidence can be carried across deliberately instead of starting over in silence.
 
-`TASK_ROUTINE_DIR` overrides the root. Outside the repo, always — an unattended run that stages files must not be able to commit its own log.
+`<state>` is resolved as `SKILL.md` §Runtime layout says — never the default path while `TASK_ROUTINE_DIR` is set. Outside the repo, always — an unattended run that stages files must not be able to commit its own log.
 
 ## Two record kinds, never one edited twice
 
@@ -72,7 +72,7 @@ A **decision** is written when the choice is made. An **outcome** is written in 
 Different file, different rules: the log is append-only history, the checkpoint is **replaceable current state**. Interrupt and resume are separate invocations, so this schema is a contract between them — whatever the first writes, the second has to be able to read.
 
 ```jsonc
-// ~/.claude/task-routine/<project-slug>/run-<run_id>.json — rewritten in place after each unit
+// <state>/<project-slug>/run-<run_id>.json — rewritten in place after each unit
 {
   "version": 1,
   "run_id": "20260816T0914Z-a3f",   // UTC at run start + 3 random chars — the same id the log uses
@@ -99,6 +99,8 @@ Different file, different rules: the log is append-only history, the checkpoint 
                               "tdd_behaviours": 0, "tdd_attempts": 0,
                               "consecutive_environmental": 0, "consecutive_unusable_verdicts": 0 }
   },
+  "pending_stop": { "prompt": "H4-security", "unit": "t4",   // the prompt this run is waiting on, or null
+                    "options": ["proceed", "skip task", "stop run"] },
   "pending_completions": []         // remote completions held for the Phase 4 flush — AND any local
 }                                   // write that was attempted and failed, so a read-only or renamed
                                     // source cannot leave a committed task looking un-done forever
@@ -112,6 +114,7 @@ Different file, different rules: the log is append-only history, the checkpoint 
 - **A group unit records its workers.** Resume re-spawns only workers whose `state` is not `returned` or `merged`; a branch that already exists is reused, never rebuilt. Without this a brake that trips mid-group either discards a finished worker's branch or merges it twice.
 - **Every counter named in `SKILL.md`'s scope table appears here, at the scope that table assigns it** — as a rule, not as a list to keep in sync: `build_iterations` and `start_commit` on the unit, `design_rounds` / `reviewer_invocations` / `tdd_behaviours` / `tdd_attempts` on the task, `consecutive_failures` at the top. The two-in-a-row stops count too (`consecutive_environmental` from `BUILD-LOOP.md` §2c, `consecutive_unusable_verdicts` from `DESIGN-LOOP.md` §1d) — a counter that resets across an interrupt is a stop that never fires. Storing one at the wrong level is how resume silently hands a task a fresh budget.
 - `--resume` loads the newest checkpoint for this project and continues at the **first unit whose status is `pending`**; `capped`, `skipped` and `unverified` units are finished, not retried. A checkpoint with no `pending` unit is a completed run — resume says so and stops, **unless `pending_completions` is non-empty**, in which case it reopens at the Phase 4 flush and does nothing else. The level stored here is **not** permission: an unattended resume needs `--auto` again, because unattended is always an explicit choice.
+- **`pending_stop` names the prompt the run is waiting on — `null` when it waits on nothing.** `prompt` is the decision's `step_id` (`H4-security`, `S1-design`, …) or, for a brake, its name in `SKILL.md`'s brake table; `unit` is the unit it belongs to, `null` for one asked between units; `options` are the choices as put. It is written **before the turn ends with that prompt unanswered** — through the question tool or not, so a reader never has to infer from the screen whether a person is owed an answer — and set back to `null` in the same write that records the answer. On `--resume` a non-null `pending_stop` is **put again before anything else**: the resume command is not its answer (`references/autonomy.md`), and the tree may have changed since, so the prompt's test is re-run, not replayed. No timestamp: measured (2026-12-06), a session wrote `asked_at` 13:04 and `reasked_at` 13:20 for prompts put at 12:56 and 12:58 — a time the model writes is a guess. This field exists because an orchestrator watching sessions could not tell "stopped for a person" from "stopped": a session left an H4 stop in prose, the multiplexer said `done`, and the checkpoint held no reason — the session invented this very field to record one.
 - **A finished run's checkpoint is kept, not deleted.** It is what the next run reads as its prior analysis (`PHASE-FORMAT.md` §Phase 1) — the order and grouping live here and nowhere else, so deleting it on success would delete exactly the record the freshness table recommends reusing. Prune older checkpoints for the same `source_ref` if you like; keep the newest.
 - Nothing is considered finished while `pending_completions` is non-empty.
 
